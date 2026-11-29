@@ -6,7 +6,7 @@
  * available a keyword match fills in labels instead.
  */
 import { Hono } from "hono";
-import type { Actor, MemberRow, WorkspaceRow } from "./domain";
+import type { Actor, MemberRow, Priority, WorkspaceRow } from "./domain";
 import { createTask, logActivity, notify, taskKey } from "./domain";
 import { type AppEnv, HttpError, badRequest, forbidden, newId, notFound, nowIso } from "./util";
 
@@ -339,8 +339,24 @@ export async function listIdeas(env: AppEnv, ws: WorkspaceRow) {
   return rows.results.map((r) => ({ ...ideaOut(ws, r), ...requestSummary(reqs.get(r.id)) }));
 }
 
-/** Turn an idea into a task (optionally assigned to the suggested owner, which wakes an agent). */
-export async function convertIdea(env: AppEnv, ws: WorkspaceRow, actor: Actor, id: string, opts: { assign?: boolean; projectId?: string | null }) {
+export interface ConvertOptions {
+  /** Give the task to the idea's suggested owner (wakes it if it's an agent). Ignored when assigneeId is set. */
+  assign?: boolean;
+  /** Assign to this member instead (null = nobody). */
+  assigneeId?: string | null;
+  projectId?: string | null;
+  /** Status key or name; defaults to the workspace default for new tasks. */
+  status?: string;
+  priority?: Priority;
+  /** Task label ids or names. */
+  labels?: string[];
+  createMissingLabels?: boolean;
+  /** Title for the task; defaults to the idea's title. */
+  title?: string;
+}
+
+/** Turn an idea into a task, optionally choosing its project, assignee, status, priority and labels. */
+export async function convertIdea(env: AppEnv, ws: WorkspaceRow, actor: Actor, id: string, opts: ConvertOptions) {
   const idea = await env.DB.prepare("SELECT * FROM ideas WHERE id = ? AND workspace_id = ?").bind(id, ws.id).first<IdeaRow>();
   if (!idea) throw notFound("Idea");
   if (idea.converted_task_id) throw new HttpError(409, "This idea is already a task");
@@ -351,10 +367,14 @@ export async function convertIdea(env: AppEnv, ws: WorkspaceRow, actor: Actor, i
     : "";
   const description = [idea.body, asked, idea.source_url ? `Source: ${idea.source_url}` : "", "_Created from a product idea._"].filter(Boolean).join("\n\n");
   const task = await createTask(env, ws, actor, {
-    title: idea.title,
+    title: opts.title?.trim() || idea.title,
     description,
-    assigneeId: opts.assign ? idea.suggested_owner_id : null,
+    assigneeId: opts.assigneeId !== undefined ? opts.assigneeId : opts.assign ? idea.suggested_owner_id : null,
     projectId: opts.projectId ?? null,
+    status: opts.status || undefined,
+    priority: opts.priority,
+    labels: opts.labels,
+    createMissingLabels: opts.createMissingLabels,
   });
   await env.DB.prepare("UPDATE ideas SET status = 'converted', converted_task_id = ?, updated_at = ? WHERE id = ?").bind(task.id, nowIso(), id).run();
   await logActivity(env, ws.id, actor, "idea", id, "converted", undefined, { task: taskKey(ws, task) });
@@ -437,9 +457,50 @@ ideaRoutes.post("/api/ideas/:id/relabel", async (c) => {
   return c.json(await getIdea(c.env, ws, id));
 });
 
+type ConvertBody = {
+  assign?: boolean;
+  assignee_id?: string | null;
+  project_id?: string | null;
+  status?: string;
+  priority?: Priority;
+  labels?: string[];
+  /** Unknown label names become new labels instead of an error (MCP). */
+  create_missing_labels?: boolean;
+  title?: string;
+};
+const convertOpts = (b: ConvertBody): ConvertOptions => ({
+  assign: !!b.assign,
+  ...(b.assignee_id !== undefined ? { assigneeId: b.assignee_id } : {}),
+  projectId: b.project_id ?? null,
+  status: b.status,
+  priority: b.priority,
+  labels: Array.isArray(b.labels) ? b.labels : undefined,
+  createMissingLabels: !!b.create_missing_labels,
+  title: b.title,
+});
+
 ideaRoutes.post("/api/ideas/:id/convert", async (c) => {
-  const b = await c.req.json<{ assign?: boolean; project_id?: string | null }>().catch(() => ({}) as { assign?: boolean; project_id?: string | null });
-  return c.json(await convertIdea(c.env, c.get("ws"), c.get("actor"), c.req.param("id"), { assign: !!b.assign, projectId: b.project_id }));
+  const b = await c.req.json<ConvertBody>().catch(() => ({}) as ConvertBody);
+  return c.json(await convertIdea(c.env, c.get("ws"), c.get("actor"), c.req.param("id"), convertOpts(b)));
+});
+
+// Turn several ideas into tasks with the same project / status / labels. Ideas that are already tasks are skipped.
+ideaRoutes.post("/api/ideas/convert", async (c) => {
+  const ws = c.get("ws");
+  const b = await c.req.json<ConvertBody & { ids?: string[] }>();
+  const ids = [...new Set((b.ids ?? []).filter((x) => typeof x === "string"))].slice(0, 50);
+  if (!ids.length) throw badRequest("Pick at least one idea");
+  const marks = ids.map(() => "?").join(",");
+  const rows = (await c.env.DB.prepare(`SELECT id, converted_task_id FROM ideas WHERE workspace_id = ? AND id IN (${marks})`).bind(ws.id, ...ids).all<IdeaRow>()).results;
+  const opts = convertOpts({ ...b, title: undefined });
+  const tasks: { idea_id: string; task_key: string }[] = [];
+  for (const id of ids) {
+    const r = rows.find((x) => x.id === id);
+    if (!r || r.converted_task_id) continue;
+    const out = await convertIdea(c.env, ws, c.get("actor"), id, opts);
+    tasks.push({ idea_id: id, task_key: out.task_key });
+  }
+  return c.json({ count: tasks.length, skipped: ids.length - tasks.length, tasks });
 });
 
 // Act on several ideas at once: pin, unpin, move stage, or delete.

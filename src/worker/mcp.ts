@@ -960,18 +960,30 @@ function buildServer(env: AppEnv, props: McpProps, me: MemberRow, orchestrate: b
   server.registerTool(
     "convert_idea",
     {
-      description: "Turn an idea into a task. With assign: true the idea's suggested owner gets the task (and is woken if it's an agent).",
+      description:
+        "Turn an idea into a task. With assign: true the idea's suggested owner gets the task (and is woken if it's an agent); or name an assignee. Optionally set the task's project, status, priority, labels and title.",
       inputSchema: {
         id: z.string(),
         assign: z.boolean().optional(),
+        assignee: z.string().optional().describe("Member handle or id to assign instead of the suggested owner"),
         project: z.string().optional().describe("Project id or exact name for the new task"),
+        status: STATUS.optional(),
+        priority: z.enum(PRIORITIES).optional(),
+        labels: LABELS.optional(),
+        title: z.string().optional().describe("Task title; defaults to the idea's title"),
       },
     },
     (a) =>
       guard(async () =>
         callAs("POST", `/api/ideas/${encodeURIComponent(a.id)}/convert`, {
           assign: !!a.assign,
+          ...(a.assignee ? { assignee_id: await memberId(a.assignee) } : {}),
           project_id: a.project ? await projectId(a.project) : null,
+          status: a.status,
+          priority: a.priority,
+          labels: a.labels,
+          create_missing_labels: true,
+          title: a.title,
         }),
       ),
   );

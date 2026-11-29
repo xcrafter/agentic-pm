@@ -656,8 +656,45 @@ try {
   assert.equal(conv.idea.status, "converted");
   assert.equal(conv.idea.task.key, conv.task_key);
   await assert.rejects(alice("POST", `/api/ideas/${ideaA.id}/convert`, {}), /409/);
+  // Convert with the task's project, status, priority, labels and a new title.
+  const convLabel = await alice("POST", "/api/labels", { name: `From ideas ${runId}` });
+  const ideaOpt = await alice("POST", "/api/ideas", { title: `Creator payout reports ${runId}`, body: "Monthly statement per creator." });
+  const convOpt = await alice("POST", `/api/ideas/${ideaOpt.id}/convert`, {
+    title: `Build payout reports ${runId}`,
+    project_id: project.id,
+    status: "in_progress",
+    priority: "high",
+    labels: [convLabel.id],
+    assignee_id: null,
+  });
+  const optTask = (await alice("GET", `/api/tasks/${convOpt.task_key}`)).task;
+  assert.equal(optTask.title, `Build payout reports ${runId}`);
+  assert.equal(optTask.project?.id, project.id);
+  assert.equal(optTask.status, "in_progress");
+  assert.equal(optTask.priority, "high");
+  assert.deepEqual(optTask.labels.map((l) => l.id), [convLabel.id]);
+  assert.match(optTask.description, /Monthly statement per creator/);
+  // Several at once; ones that are already tasks are skipped.
+  const ideaB1 = await alice("POST", "/api/ideas", { title: `Bulk idea one ${runId}` });
+  const ideaB2 = await alice("POST", "/api/ideas", { title: `Bulk idea two ${runId}` });
+  const bulkConv = await alice("POST", "/api/ideas/convert", { ids: [ideaB1.id, ideaB2.id, ideaA.id], status: "backlog", labels: [convLabel.id] });
+  assert.equal(bulkConv.count, 2);
+  assert.equal(bulkConv.skipped, 1);
+  for (const t of bulkConv.tasks) {
+    const bt = (await alice("GET", `/api/tasks/${t.task_key}`)).task;
+    assert.equal(bt.status, "backlog");
+    assert.deepEqual(bt.labels.map((l) => l.name), [`From ideas ${runId}`]);
+  }
+  const afterBulk = (await alice("GET", "/api/ideas")).ideas.filter((i) => [ideaB1.id, ideaB2.id].includes(i.id));
+  assert.ok(afterBulk.every((i) => i.status === "converted" && i.task));
+  // Agents can pick the same options; unknown label names become labels.
+  const ideaMcp = await alice("POST", "/api/ideas", { title: `Agent converts this ${runId}` });
+  const mcpConv = await tool("convert_idea", { id: ideaMcp.id, status: "todo", priority: "low", labels: [`Agent label ${runId}`] });
+  const mcpTask = (await alice("GET", `/api/tasks/${mcpConv.task_key}`)).task;
+  assert.equal(mcpTask.priority, "low");
+  assert.deepEqual(mcpTask.labels.map((l) => l.name), [`Agent label ${runId}`]);
   await alice("DELETE", `/api/ideas/${fromAgent.id}`);
-  pass(`labels within the fixed set; agent idea kept its labels; converted to ${conv.task_key}; Bob can't delete Alice's idea`);
+  pass(`labels within the fixed set; agent idea kept its labels; converted to ${conv.task_key} (and with project/status/priority/labels, in bulk, and by an agent); Bob can't delete Alice's idea`);
 
   // ---------- customers & feature requests ----------
   step("Feature requests: many customers per idea, one count per customer, carried into the task");
