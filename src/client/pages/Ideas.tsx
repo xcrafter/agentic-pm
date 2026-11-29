@@ -1,32 +1,42 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArrowRight, ExternalLink, Lightbulb, MessageSquareQuote, MoreHorizontal, Pencil, Pin, PinOff, Plus, Rocket, Search, Sparkles, Trash2, Undo2, Users, Wand2, X } from "lucide-react";
+import { Archive, ArrowRight, ExternalLink, FolderKanban, Lightbulb, ListPlus, MessageSquareQuote, MoreHorizontal, Pencil, Pin, PinOff, Plus, Rocket, Search, Sparkles, Tag as TagIcon, Trash2, Undo2, Users, Wand2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { type Idea, type IdeaStage, type IdeaStatus, type Member, api } from "../api";
+import { type Idea, type IdeaStage, type IdeaStatus, type LabelRef, type Member, type Priority, PRIORITIES, PRIORITY_LABEL, api } from "../api";
 import {
   AgentBadge,
   Avatar,
   Button,
+  Chip,
   EmptyState,
   IconButton,
+  LabelPicker,
   Markdown,
   MemberChip,
   Menu,
   Modal,
   ModalFooter,
   MultiSelect,
+  PriorityIcon,
+  StatusIcon,
   Tag,
   TopBar,
   assigneeOptions,
   canDelete,
   cx,
+  findStatus,
   inputClass,
+  statusOptions,
   timeAgo,
+  useLabels,
   useMe,
   useMembers,
+  useProjects,
+  useStatuses,
 } from "../components";
 import { type EditorHandle, RichEditor } from "../editor";
 import { LogRequestModal, RequestsSection, money } from "./Customers";
+import { ProjectDot } from "./Layout";
 
 type Tone = "gray" | "blue" | "green" | "amber" | "orange" | "red" | "violet" | "teal" | "pink";
 const LABEL_TONE: Record<string, Tone> = {
@@ -93,6 +103,7 @@ export function IdeasPage() {
   const [logging, setLogging] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null);
+  const [converting, setConverting] = useState<string[]>([]);
   const me = useMe().data?.member;
   const qc = useQueryClient();
   const bulk = useMutation({
@@ -103,7 +114,8 @@ export function IdeasPage() {
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["ideas"] }),
   });
-  const act = (ids: string[], action: string) => (action === "delete" ? setConfirmDelete(ids) : bulk.mutate({ ids, action }));
+  const act = (ids: string[], action: string) =>
+    action === "delete" ? setConfirmDelete(ids) : action === "convert" ? setConverting(ids) : bulk.mutate({ ids, action });
   const members = useMembers();
   const byId = new Map((members.data ?? []).map((m) => [m.id, m]));
   const ideas = useQuery({ queryKey: ["ideas"], queryFn: () => api.get<{ labels: string[]; ideas: Idea[] }>("/api/ideas") });
@@ -158,6 +170,12 @@ export function IdeasPage() {
             </Button>
           </>
         }
+      />
+      <ConvertIdeasModal
+        ideas={all.filter((i) => converting.includes(i.id) && (converting.length === 1 || !i.task))}
+        members={members.data ?? []}
+        onClose={() => setConverting([])}
+        onDone={() => setChecked(new Set())}
       />
       <LogRequestModal open={logging} onClose={() => setLogging(false)} onLogged={(id) => setParam("idea", id)} />
       <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title={`Delete ${confirmDelete?.length === 1 ? "idea" : `${confirmDelete?.length} ideas`}?`}>
@@ -319,6 +337,11 @@ export function IdeasPage() {
               <Button size="sm" onClick={() => act(visibleChecked, "unpin")}>
                 <PinOff size={13} /> Unpin
               </Button>
+              {list.some((i) => checked.has(i.id) && !i.task) && (
+                <Button size="sm" onClick={() => act(visibleChecked, "convert")}>
+                  <ListPlus size={13} /> Convert to tasks
+                </Button>
+              )}
               {stage !== "live" && (
                 <Button size="sm" onClick={() => act(visibleChecked, "live")}>
                   <Rocket size={13} /> Mark live
@@ -434,11 +457,12 @@ export function IdeasPage() {
   );
 }
 
-/** The ⋯ menu on an idea: pin, edit, move between backlog / live / archived, delete. */
+/** The ⋯ menu on an idea: pin, edit, convert to a task, move between backlog / live / archived, delete. */
 function IdeaActions({ idea, canDel, onAction, align = "right" }: { idea: Idea; canDel: boolean; onAction: (a: string) => void; align?: "left" | "right" }) {
   const options = [
     idea.pinned_at ? { value: "unpin", label: "Unpin", icon: <PinOff size={14} /> } : { value: "pin", label: "Pin to top", icon: <Pin size={14} /> },
     { value: "edit", label: "Open and edit", icon: <Pencil size={14} /> },
+    ...(!idea.task ? [{ value: "convert", label: "Convert to task…", icon: <ListPlus size={14} /> }] : []),
     ...(idea.stage !== "live" ? [{ value: "live", label: "Mark live", icon: <Rocket size={14} /> }] : []),
     ...(idea.stage !== "backlog" ? [{ value: "backlog", label: "Move to backlog", icon: <Undo2 size={14} /> }] : []),
     ...(idea.stage !== "archived" ? [{ value: "archived", label: "Archive", icon: <Archive size={14} /> }] : []),
@@ -513,32 +537,23 @@ function NewIdea({ onDone }: { onDone: (id?: string) => void }) {
 
 function IdeaPanel({ idea, byId, members, labels, onClose }: { idea: Idea; byId: Map<string, Member>; members: Member[]; labels: string[]; onClose: () => void }) {
   const qc = useQueryClient();
-  const nav = useNavigate();
   const me = useMe().data?.member;
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(idea.title);
   const editor = useRef<EditorHandle>(null);
-  const [assign, setAssign] = useState(false);
+  const [converting, setConverting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => setTitle(idea.title), [idea.title]);
   const refresh = () => qc.invalidateQueries({ queryKey: ["ideas"] });
   const patch = useMutation({ mutationFn: (b: Record<string, unknown>) => api.patch<Idea>(`/api/ideas/${idea.id}`, b), onSuccess: refresh });
   const relabel = useMutation({ mutationFn: () => api.post<Idea>(`/api/ideas/${idea.id}/relabel`), onSuccess: refresh });
-  const convert = useMutation({
-    mutationFn: () => api.post<{ task_key: string }>(`/api/ideas/${idea.id}/convert`, { assign }),
-    onSuccess: (r) => {
-      refresh();
-      qc.invalidateQueries({ queryKey: ["tasks"] });
-      nav(`/t/${r.task_key}`);
-    },
-  });
   const del = useMutation({
     mutationFn: () => api.del(`/api/ideas/${idea.id}`),
     onSuccess: () => (refresh(), onClose()),
   });
   const owner = idea.suggested_owner_id ? byId.get(idea.suggested_owner_id) : undefined;
   const author = byId.get(idea.created_by);
-  const err = patch.error || relabel.error || convert.error;
+  const err = patch.error || relabel.error;
 
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-canvas md:static md:z-auto md:w-[440px] md:shrink-0 md:border-l md:border-line">
@@ -549,6 +564,12 @@ function IdeaPanel({ idea, byId, members, labels, onClose }: { idea: Idea; byId:
           Added by {author?.name ?? "someone"} {timeAgo(idea.created_at)}
         </span>
         <span className="ml-auto flex items-center gap-0.5">
+          {!idea.task && (
+            <Button size="sm" className="mr-1" onClick={() => setConverting(true)}>
+              <ListPlus size={13} /> <span className="hidden sm:inline">Convert to task</span>
+              <span className="sm:hidden">Convert</span>
+            </Button>
+          )}
           <IconButton
             label={idea.pinned_at ? "Unpin" : "Pin to top"}
             aria-pressed={!!idea.pinned_at}
@@ -563,7 +584,9 @@ function IdeaPanel({ idea, byId, members, labels, onClose }: { idea: Idea; byId:
             onAction={(a) =>
               a === "delete"
                 ? setConfirmDelete(true)
-                : a === "edit"
+                : a === "convert"
+                  ? setConverting(true)
+                  : a === "edit"
                   ? setEditing(true)
                   : a === "pin" || a === "unpin"
                     ? patch.mutate({ pinned: a === "pin" })
@@ -720,21 +743,16 @@ function IdeaPanel({ idea, byId, members, labels, onClose }: { idea: Idea; byId:
           ) : (
             <>
               <div className="text-[13px] font-medium">Ready to work on it?</div>
-              {owner && (
-                <label className="mt-2 flex items-center gap-2 text-[13px]">
-                  <input type="checkbox" checked={assign} onChange={(e) => setAssign(e.target.checked)} />
-                  Assign to {owner.name}
-                  {owner.kind === "agent" && <span className="text-[12px] text-agent">(wakes it)</span>}
-                </label>
-              )}
-              <Button variant="primary" className="mt-3 w-full" onClick={() => convert.mutate()} disabled={convert.isPending}>
-                {convert.isPending ? "Creating task…" : "Convert to task"}
+              <p className="mt-0.5 text-[12px] text-ink-3">Pick its project, assignee, status and labels; the idea links to the new task.</p>
+              <Button variant="primary" className="mt-3 w-full" onClick={() => setConverting(true)}>
+                <ListPlus size={14} /> Convert to task
               </Button>
             </>
           )}
         </div>
         {err && <p className="mt-3 text-[13px] text-danger">{(err as Error).message}</p>}
       </div>
+      <ConvertIdeasModal ideas={converting ? [idea] : []} members={members} onClose={() => setConverting(false)} />
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete this idea?">
         <div className="space-y-2 px-4 py-4 text-[13px] text-ink-2">
           <p className="font-medium text-ink">{idea.title}</p>
@@ -757,5 +775,161 @@ function IdeaPanel({ idea, byId, members, labels, onClose }: { idea: Idea; byId:
         </ModalFooter>
       </Modal>
     </aside>
+  );
+}
+
+/** Turn one idea (or several) into tasks, picking the project, assignee, status, priority and labels. */
+export function ConvertIdeasModal({ ideas, members, onClose, onDone }: { ideas: Idea[]; members: Member[]; onClose: () => void; onDone?: () => void }) {
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const open = ideas.length > 0;
+  const single = ideas.length === 1 ? ideas[0] : null;
+  const owner = single?.suggested_owner_id ? members.find((m) => m.id === single.suggested_owner_id) : undefined;
+  const anyOwner = ideas.some((i) => i.suggested_owner_id);
+  const statuses = useStatuses();
+  const projects = useProjects();
+  const allLabels = useLabels().data ?? [];
+  const [title, setTitle] = useState("");
+  const [status, setStatus] = useState("todo");
+  const [priority, setPriority] = useState<Priority>("none");
+  const [assignee, setAssignee] = useState("none");
+  const [project, setProject] = useState("none");
+  const [labelIds, setLabelIds] = useState<string[]>([]);
+  const pickedLabels: LabelRef[] = labelIds.map((id) => allLabels.find((l) => l.id === id)).filter((l): l is NonNullable<typeof l> => !!l);
+  const openKey = ideas.map((i) => i.id).join(",");
+  useEffect(() => {
+    if (!open) return;
+    setTitle(single?.title ?? "");
+    setStatus("todo");
+    setPriority("none");
+    setAssignee("none");
+    setProject("none");
+    setLabelIds([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey]);
+
+  const body = {
+    ...(assignee === "suggested" ? { assign: true } : { assignee_id: assignee === "none" ? null : assignee }),
+    project_id: project === "none" ? null : project,
+    status,
+    priority,
+    labels: labelIds,
+  };
+  const convert = useMutation({
+    mutationFn: async () =>
+      single
+        ? { count: 1, tasks: [await api.post<{ task_key: string }>(`/api/ideas/${single.id}/convert`, { ...body, title })] }
+        : api.post<{ count: number; tasks: { task_key: string }[] }>("/api/ideas/convert", { ...body, ids: ideas.map((i) => i.id) }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["ideas"] });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      onDone?.();
+      onClose();
+      if (r.tasks.length === 1) nav(`/t/${r.tasks[0].task_key}`);
+    },
+  });
+  const assigneeMember = members.find((m) => m.id === assignee);
+  const waking = assignee === "suggested" ? (single ? owner?.kind === "agent" : ideas.some((i) => members.find((m) => m.id === i.suggested_owner_id)?.kind === "agent")) : assigneeMember?.kind === "agent";
+  const assigneeOpts = [
+    ...(single && owner ? [{ value: "suggested", label: `${owner.name} (suggested)` }] : !single && anyOwner ? [{ value: "suggested", label: "Each idea's suggested owner" }] : []),
+    ...assigneeOptions(members).filter((o) => !(single && owner && o.value === owner.id)),
+  ];
+
+  return (
+    <Modal open={open} onClose={onClose} title={single ? "Convert idea to task" : `Convert ${ideas.length} ideas to tasks`}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!single || title.trim()) convert.mutate();
+        }}
+      >
+        <div className="space-y-3 px-4 py-4">
+          {single ? (
+            <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} className={cx(inputClass, "font-medium")} aria-label="Task title" autoFocus />
+          ) : (
+            <ul className="max-h-40 list-disc overflow-auto pl-5 text-[13px] text-ink-2">
+              {ideas.map((i) => (
+                <li key={i.id}>{i.title}</li>
+              ))}
+            </ul>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Menu
+              trigger={
+                <Chip>
+                  <StatusIcon status={status} size={13} /> {findStatus(statuses, status).name}
+                </Chip>
+              }
+              label="Status"
+              value={status}
+              onChange={setStatus}
+              options={statusOptions(statuses)}
+            />
+            <Menu
+              trigger={
+                <Chip>
+                  <PriorityIcon priority={priority} size={13} /> {PRIORITY_LABEL[priority]}
+                </Chip>
+              }
+              label="Priority"
+              value={priority}
+              onChange={setPriority}
+              options={PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p], icon: <PriorityIcon priority={p} /> }))}
+            />
+            <Menu
+              searchable
+              label="Assignee"
+              trigger={
+                <Chip>
+                  {assignee === "suggested" ? (single && owner ? <MemberChip member={owner} size={15} /> : "Suggested owners") : <MemberChip member={assigneeMember} size={15} />}
+                </Chip>
+              }
+              value={assignee}
+              onChange={setAssignee}
+              options={assigneeOpts}
+            />
+            <Menu
+              searchable
+              label="Project"
+              trigger={
+                <Chip>
+                  {project !== "none" ? <ProjectDot id={project} /> : <FolderKanban size={13} />}
+                  {projects.data?.find((p) => p.id === project)?.name ?? "No project"}
+                </Chip>
+              }
+              value={project}
+              onChange={setProject}
+              options={[
+                { value: "none", label: "No project" },
+                ...(projects.data ?? []).filter((p) => p.status === "active").map((p) => ({ value: p.id, label: p.name, icon: <ProjectDot id={p.id} /> })),
+              ]}
+            />
+            <LabelPicker
+              value={pickedLabels}
+              onChange={setLabelIds}
+              trigger={
+                <Chip>
+                  <TagIcon size={13} />
+                  {pickedLabels.length === 0 ? "Labels" : pickedLabels.length === 1 ? pickedLabels[0].name : `${pickedLabels.length} labels`}
+                </Chip>
+              }
+            />
+          </div>
+          <p className="text-[12px] text-ink-3">
+            {single ? "The task gets the idea's details" : "Each task gets its idea's details"}, who asked for it, and a link back. The idea is marked “Task created” and goes live when the task is done.
+            {!single && ideas.some((i) => i.task) ? " Ideas that are already tasks are skipped." : ""}
+          </p>
+          {convert.error && <p className="text-[13px] text-danger">{(convert.error as Error).message}</p>}
+        </div>
+        <ModalFooter hint={waking ? <span className="text-agent">Agents assigned are woken as soon as the task is created.</span> : undefined}>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={convert.isPending || (!!single && !title.trim())}>
+            {convert.isPending ? "Creating…" : single ? "Create task" : `Create ${ideas.filter((i) => !i.task).length} tasks`}
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
   );
 }
