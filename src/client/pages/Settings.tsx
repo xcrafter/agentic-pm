@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Bot, CircleDot, Globe, ImageUp, KeyRound, Mail, PanelLeft, Link2, RotateCcw, Settings, ShieldCheck, Tag as TagIcon, Trash2, Wand2, Webhook, X, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, CircleDot, Globe, ImageUp, KeyRound, LifeBuoy, Mail, PanelLeft, Link2, RotateCcw, Settings, ShieldCheck, Tag as TagIcon, Trash2, Wand2, Webhook, X, Zap } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -205,6 +205,7 @@ export function SettingsPage() {
             <StatusSettings isAdmin={isAdmin} />
 
             <LabelSettings />
+            <TicketSettings ws={ws} isAdmin={isAdmin} onSaved={setWs} />
 
             <AgentDispatch ws={ws} isAdmin={isAdmin} onSaved={setWs} />
 
@@ -1110,6 +1111,41 @@ function LabelSettings() {
           <p className="text-[12px] text-ink-3">No labels yet.</p>
         )}
         {error && <p className="text-[12px] text-danger">{error}</p>}
+      </div>
+    </Section>
+  );
+}
+
+/** Turn customer tickets on or off for this workspace. */
+function TicketSettings({ ws, isAdmin, onSaved }: { ws: WorkspaceInfo; isAdmin: boolean; onSaved: (w: WorkspaceInfo) => void }) {
+  const save = useMutation({
+    mutationFn: (tickets_enabled: boolean) => api.patch<WorkspaceInfo>("/api/workspace", { tickets_enabled }),
+    onSuccess: onSaved,
+  });
+  return (
+    <Section
+      icon={<LifeBuoy size={15} />}
+      title="Tickets"
+      description="Issues customers raise, each with a severity, an owner and whoever handled it. They have their own page, filters and saved views."
+    >
+      <div className="max-w-lg space-y-2">
+        <label className={cx("flex items-start gap-2.5 text-[13px]", !isAdmin && "opacity-70")}>
+          <input type="checkbox" className="mt-0.5" checked={ws.tickets_enabled} disabled={!isAdmin || save.isPending} onChange={(e) => save.mutate(e.target.checked)} />
+          <span>
+            <span className="font-medium">Turn on tickets for this workspace</span>
+            <span className="block text-ink-3">
+              Adds Tickets to the sidebar and to each customer's page. Turning it off hides them; existing tickets are kept and come back when it's turned on again.
+            </span>
+          </span>
+        </label>
+        {ws.tickets_enabled && (
+          <p className="text-[12px] text-ink-3">
+            <Link to="/tickets" className="text-accent hover:underline">
+              Open tickets
+            </Link>
+          </p>
+        )}
+        {save.error && <p className="text-[12px] text-danger">{errorText(save.error)}</p>}
       </div>
     </Section>
   );

@@ -18,6 +18,7 @@ export const SIDEBAR_ITEMS = [
   { key: "my", label: "My tasks", group: "main" },
   { key: "ideas", label: "Ideas", group: "main" },
   { key: "customers", label: "Customers", group: "main" },
+  { key: "tickets", label: "Tickets", group: "main" },
   { key: "policies", label: "Policies", group: "main" },
   { key: "all", label: "All tasks", group: "main" },
   { key: "workspace", label: "Overview", group: "team" },

@@ -177,4 +177,6 @@ export interface SavedView {
   updated_at: string;
   /** Pinned to my sidebar. */
   favorite?: boolean;
+  /** Task views (default) or ticket views. */
+  scope?: "tasks" | "tickets";
 }

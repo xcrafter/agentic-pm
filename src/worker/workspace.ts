@@ -25,6 +25,7 @@ export function workspaceInfo(env: AppEnv, ws: WorkspaceRow) {
     pm_agent_id: ws.pm_agent_id,
     pm_triage: !!ws.pm_triage,
     link_previews: ws.link_previews ?? "off",
+    tickets_enabled: !!ws.tickets_enabled,
   };
 }
 
@@ -183,6 +184,7 @@ workspaceRoutes.patch("/api/workspace", async (c) => {
     pm_agent_id?: string | null;
     pm_triage?: boolean;
     link_previews?: string;
+    tickets_enabled?: boolean;
   }>();
   const sets: string[] = [];
   const binds: unknown[] = [];
@@ -231,6 +233,7 @@ workspaceRoutes.patch("/api/workspace", async (c) => {
     set("pm_agent_id", body.pm_agent_id || null);
   }
   if (body.pm_triage !== undefined) set("pm_triage", body.pm_triage ? 1 : 0);
+  if (body.tickets_enabled !== undefined) set("tickets_enabled", body.tickets_enabled ? 1 : 0);
   if (body.link_previews !== undefined) {
     if (!["off", "title", "full"].includes(body.link_previews)) throw badRequest("link_previews must be off, title or full");
     set("link_previews", body.link_previews);

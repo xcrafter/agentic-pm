@@ -291,6 +291,7 @@ export async function deleteLabel(env: AppEnv, ws: WorkspaceRow, actor: Actor, i
   requireLabelOwner(actor.member, l, "delete");
   const res = await env.DB.batch([
     env.DB.prepare("DELETE FROM task_labels WHERE label_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM ticket_labels WHERE label_id = ?").bind(id),
     env.DB.prepare("DELETE FROM labels WHERE id = ?").bind(id),
   ]);
   const removed = res[0].meta.changes ?? 0;
