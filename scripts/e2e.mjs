@@ -1401,6 +1401,97 @@ try {
   await alice("DELETE", `/api/views/${tk_view.id}`);
   pass(`${tk1.key} with a new customer, owner and labels; escalation is the Escalated label; close/cancel need confirm and record when + who handled; views scoped; per-workspace switch`);
 
+  step("Tickets: editable severity levels, mandatory customer fields collected on the ticket form, screenshots stored in R2");
+  // Severity levels: defaults, rename, add, reorder, remove (tickets move).
+  const sv0 = await alice("GET", "/api/ticket-severities");
+  assert.deepEqual(sv0.map((s) => s.key), ["critical", "high", "medium", "low"]);
+  await assert.rejects(bob2("POST", "/api/ticket-severities", { name: "Nope" }), /403/);
+  await alice("PATCH", "/api/ticket-severities/critical", { name: "Sev 1", color: "#b42318" });
+  const sv_blocker = await alice("POST", "/api/ticket-severities", { name: "Blocker", color: "#7a1f1f" });
+  assert.equal(sv_blocker.key, "blocker");
+  await assert.rejects(alice("POST", "/api/ticket-severities", { name: "blocker" }), /already/);
+  const sv1 = await alice("PUT", "/api/ticket-severities/order", { keys: ["blocker", "critical", "high", "medium", "low"] });
+  assert.equal(sv1[0].key, "blocker");
+  assert.equal(sv1[1].name, "Sev 1");
+  const sv_t = await alice("POST", "/api/tickets", { title: `Everything is down ${runId}`, severity: "Blocker" });
+  assert.equal(sv_t.severity, "blocker");
+  await assert.rejects(alice("POST", "/api/tickets", { title: "x", severity: "apocalyptic" }), /Unknown severity/);
+  const sv_del = await alice("DELETE", "/api/ticket-severities/blocker");
+  assert.equal(sv_del.moved, 1);
+  assert.equal(sv_del.moved_to, "critical");
+  assert.equal((await alice("GET", `/api/tickets/${sv_t.key}`)).severity, "critical");
+
+  // Customer fields: make email mandatory and add a mandatory custom Phone field.
+  const cf_old = await alice("POST", "/api/customers", { name: `Before rules ${runId}` });
+  const cf0 = await alice("GET", "/api/customer-fields");
+  assert.deepEqual(cf0.map((f) => f.key).sort(), ["domain", "email", "mrr", "notes", "plan"]);
+  await assert.rejects(bob2("PATCH", "/api/customer-fields/email", { required: true }), /403/);
+  await alice("PATCH", "/api/customer-fields/email", { required: true });
+  const cf_phone = await alice("POST", "/api/customer-fields", { label: "Phone", type: "phone", required: true });
+  const cf_region = await alice("POST", "/api/customer-fields", { label: "Region", type: "select", options: ["EU", "US"] });
+  assert.equal(cf_phone.key, "cf_phone");
+  await assert.rejects(alice("POST", "/api/customers", { name: `Missing ${runId}` }), /required customer fields: Contact email, Phone/);
+  await assert.rejects(alice("POST", "/api/customers", { name: `Bad region ${runId}`, email: "a@b.co", custom: { cf_phone: "+1 555 0100", cf_region: "Mars" } }), /Region must be one of/);
+  const cf_ok = await alice("POST", "/api/customers", { name: `Has details ${runId}`, email: "ops@details.example", custom: { cf_phone: "+1 555 0100", cf_region: "EU" } });
+  assert.equal(cf_ok.custom.cf_phone, "+1 555 0100");
+  await assert.rejects(alice("PATCH", `/api/customers/${cf_ok.id}`, { email: "" }), /required customer field: Contact email/);
+  // The ticket form: a new customer needs the mandatory fields...
+  await assert.rejects(alice("POST", "/api/tickets", { title: `New customer ticket ${runId}`, customer_name: `Fresh Co ${runId}` }), /required customer fields/);
+  const cf_t1 = await alice("POST", "/api/tickets", {
+    title: `New customer ticket ${runId}`,
+    customer_name: `Fresh Co ${runId}`,
+    customer_fields: { email: "hi@fresh.example", custom: { cf_phone: "+44 20 7946 0000" } },
+  });
+  const fresh = (await alice("GET", "/api/customers")).find((c) => c.name === `Fresh Co ${runId}`);
+  assert.equal(fresh.email, "hi@fresh.example");
+  assert.equal(fresh.custom.cf_phone, "+44 20 7946 0000");
+  assert.equal(cf_t1.customer.id, fresh.id);
+  // ...and an existing customer missing them is asked for them, which fills them in (never overwrites).
+  await assert.rejects(alice("POST", "/api/tickets", { title: `Old customer ticket ${runId}`, customer_id: cf_old.id }), /required customer fields: Contact email, Phone/);
+  await alice("POST", "/api/tickets", { title: `Old customer ticket ${runId}`, customer_id: cf_old.id, customer_fields: { email: "old@before.example", custom: { cf_phone: "+1 555 0199" } } });
+  const oldNow = await alice("GET", `/api/customers/${cf_old.id}`);
+  assert.equal(oldNow.email, "old@before.example");
+  assert.equal(oldNow.custom.cf_phone, "+1 555 0199");
+  // The feature-request form holds people to the same rules for new customers.
+  await assert.rejects(alice("POST", "/api/feature-requests", { customer_name: `Req Co ${runId}`, title: `Some feature ${runId}` }), /required customer fields/);
+  await alice("POST", "/api/feature-requests", { customer_name: `Req Co ${runId}`, customer: { email: "r@req.example", custom: { cf_phone: "+1 555 0123" } }, title: `Some feature ${runId}` });
+  await alice("DELETE", `/api/customer-fields/${cf_region.key}`);
+  await alice("DELETE", `/api/customer-fields/${cf_phone.key}`);
+  await alice("PATCH", "/api/customer-fields/email", { required: false });
+
+  // Files: pasted while writing a new ticket (drafts claimed on create), attached later, served back, deleted.
+  const shot = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  const upload = async (jar, path, name = "screenshot.png") => {
+    const fd = new FormData();
+    fd.append("file", new Blob([shot], { type: "image/png" }), name);
+    const r = await fetch(`${BASE}${path}`, { method: "POST", headers: { Cookie: cookieHeader(jar) }, body: fd });
+    assert.equal(r.status, 201, await r.clone().text());
+    return r.json();
+  };
+  const [draft] = await upload(aliceJar, "/api/ticket-files");
+  assert.equal(draft.ticket_id, null);
+  const [bobDraft] = await upload(bobJar2, "/api/ticket-files", "bob.png");
+  const ft = await alice("POST", "/api/tickets", { title: `Broken button ${runId}`, description: `See ![screenshot](${draft.url})`, file_ids: [draft.id, bobDraft.id] });
+  assert.deepEqual(ft.files.map((f) => f.id), [draft.id], "only the author's own drafts are claimed");
+  const served = await fetch(`${BASE}${draft.url}`, { headers: { Cookie: cookieHeader(aliceJar) } });
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get("content-type"), "image/png");
+  assert.deepEqual(new Uint8Array(await served.arrayBuffer()), shot);
+  assert.equal((await fetch(`${BASE}${draft.url}`)).status, 401);
+  await upload(bobJar2, `/api/tickets/${ft.key}/files`, "more.png");
+  await upload(aliceJar, `/api/tickets/${ft.key}/files?inline=1`, "inline.png");
+  const ft2 = await alice("GET", `/api/tickets/${ft.key}`);
+  assert.equal(ft2.files.length, 3);
+  assert.equal(ft2.entries.filter((e) => e.data?.type === "files").length, 1, "attaching adds an event; pasting inline doesn't");
+  const bobFile = ft2.files.find((f) => f.filename === "more.png");
+  await assert.rejects(bob2("DELETE", `/api/ticket-files/${draft.id}`), /403/);
+  await bob2("DELETE", `/api/ticket-files/${bobFile.id}`);
+  assert.equal((await fetch(`${BASE}${bobFile.url}`, { headers: { Cookie: cookieHeader(aliceJar) } })).status, 404);
+  await alice("DELETE", `/api/tickets/${ft.key}`);
+  assert.equal((await fetch(`${BASE}${draft.url}`, { headers: { Cookie: cookieHeader(aliceJar) } })).status, 404);
+  await bob2("DELETE", `/api/ticket-files/${bobDraft.id}`);
+  pass("severities renamed/added/reordered/removed with tickets moved; required customer fields enforced on customer, ticket and request forms; ticket screenshots stored in R2 and served back");
+
   step("Unreachable agent → run fails and lands in Needs you");
   await alice("PATCH", `/api/members/${agent.id}`, { webhook_url: `http://localhost:${HOOK_PORT}/missing` });
   const t3 = await alice("POST", "/api/tasks", { title: "Will fail", assignee_id: agent.id });

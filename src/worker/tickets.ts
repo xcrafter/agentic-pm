@@ -7,12 +7,114 @@
 import { Hono } from "hono";
 import type { Actor, MemberRow, WorkspaceRow } from "./domain";
 import { logActivity, notify } from "./domain";
-import { resolveCustomer } from "./customers";
-import { type LabelRow, type LabelRef, resolveLabels } from "./taxonomy";
+import { type CustomerInput, fillCustomer, requiredError, resolveCustomer } from "./customers";
+import { type LabelRow, type LabelRef, cleanColor, cleanName, resolveLabels, slug } from "./taxonomy";
 import { type AppEnv, HttpError, badRequest, forbidden, newId, notFound, nowIso } from "./util";
 
-export const TICKET_SEVERITIES = ["low", "medium", "high", "critical"] as const;
-export type TicketSeverity = (typeof TICKET_SEVERITIES)[number];
+/** A severity level's key: one of the defaults or a workspace's own. */
+export type TicketSeverity = string;
+
+// ---------- severity levels ----------
+
+export interface SeverityDef {
+  key: string;
+  name: string;
+  color: string;
+  position: number;
+}
+/** Most severe first. A workspace uses these until someone edits its levels. */
+export const DEFAULT_SEVERITIES: SeverityDef[] = [
+  { key: "critical", name: "Critical", color: "#d64545", position: 1000 },
+  { key: "high", name: "High", color: "#e5791d", position: 2000 },
+  { key: "medium", name: "Medium", color: "#c9a227", position: 3000 },
+  { key: "low", name: "Low", color: "#8a8d93", position: 4000 },
+];
+const MAX_SEVERITIES = 12;
+
+export async function listSeverities(env: AppEnv, workspaceId: string): Promise<SeverityDef[]> {
+  const rows = (await env.DB.prepare("SELECT key, name, color, position FROM ticket_severities WHERE workspace_id = ? ORDER BY position").bind(workspaceId).all<SeverityDef>()).results;
+  return rows.length ? rows : DEFAULT_SEVERITIES.map((s) => ({ ...s }));
+}
+
+/** Write the defaults out the first time a workspace edits its levels. */
+async function materializeSeverities(env: AppEnv, workspaceId: string) {
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM ticket_severities WHERE workspace_id = ?").bind(workspaceId).first<{ n: number }>();
+  if (n?.n) return;
+  const now = nowIso();
+  await env.DB.batch(
+    DEFAULT_SEVERITIES.map((s) =>
+      env.DB.prepare("INSERT OR IGNORE INTO ticket_severities (workspace_id, key, name, color, position, created_at) VALUES (?,?,?,?,?,?)").bind(workspaceId, s.key, s.name, s.color, s.position, now),
+    ),
+  );
+}
+
+function requireAdmin(me: MemberRow, what: string) {
+  if (me.kind !== "human" || me.role !== "admin") throw forbidden(`Only admins can change ${what}`);
+}
+
+export async function createSeverity(env: AppEnv, ws: WorkspaceRow, me: MemberRow, input: { name?: unknown; color?: unknown }) {
+  requireAdmin(me, "severity levels");
+  const name = cleanName(input.name, "Severity");
+  const list = await listSeverities(env, ws.id);
+  if (list.length >= MAX_SEVERITIES) throw badRequest(`A workspace can have up to ${MAX_SEVERITIES} severity levels`);
+  if (list.some((s) => s.name.toLowerCase() === name.toLowerCase())) throw badRequest(`There's already a severity called ${name}`);
+  await materializeSeverities(env, ws.id);
+  let key = slug(name);
+  for (let i = 2; list.some((s) => s.key === key); i++) key = `${slug(name).slice(0, 26)}_${i}`;
+  const def: SeverityDef = { key, name, color: cleanColor(input.color, "#8a8d93"), position: (list.at(-1)?.position ?? 0) + 1000 };
+  await env.DB.prepare("INSERT INTO ticket_severities (workspace_id, key, name, color, position, created_at) VALUES (?,?,?,?,?,?)")
+    .bind(ws.id, def.key, def.name, def.color, def.position, nowIso())
+    .run();
+  await notify(env, ws.id, { type: "tickets" });
+  return def;
+}
+
+export async function updateSeverity(env: AppEnv, ws: WorkspaceRow, me: MemberRow, key: string, input: { name?: unknown; color?: unknown }) {
+  requireAdmin(me, "severity levels");
+  const list = await listSeverities(env, ws.id);
+  const cur = list.find((s) => s.key === key);
+  if (!cur) throw notFound("Severity");
+  const name = input.name === undefined ? cur.name : cleanName(input.name, "Severity");
+  if (list.some((s) => s.key !== key && s.name.toLowerCase() === name.toLowerCase())) throw badRequest(`There's already a severity called ${name}`);
+  const color = input.color === undefined ? cur.color : cleanColor(input.color, cur.color);
+  await materializeSeverities(env, ws.id);
+  await env.DB.prepare("UPDATE ticket_severities SET name = ?, color = ? WHERE workspace_id = ? AND key = ?").bind(name, color, ws.id, key).run();
+  await notify(env, ws.id, { type: "tickets" });
+  return { ...cur, name, color };
+}
+
+export async function reorderSeverities(env: AppEnv, ws: WorkspaceRow, me: MemberRow, keys: unknown) {
+  requireAdmin(me, "severity levels");
+  const list = await listSeverities(env, ws.id);
+  if (!Array.isArray(keys) || keys.length !== list.length || new Set(keys).size !== list.length || !list.every((s) => keys.includes(s.key))) {
+    throw badRequest("Send every severity key exactly once");
+  }
+  await materializeSeverities(env, ws.id);
+  await env.DB.batch(keys.map((k, i) => env.DB.prepare("UPDATE ticket_severities SET position = ? WHERE workspace_id = ? AND key = ?").bind((i + 1) * 1000, ws.id, k)));
+  await notify(env, ws.id, { type: "tickets" });
+  return listSeverities(env, ws.id);
+}
+
+/** Remove a level; its tickets move to `moveTo` (default: the next level down, or the one above). */
+export async function deleteSeverity(env: AppEnv, ws: WorkspaceRow, me: MemberRow, key: string, moveTo?: string) {
+  requireAdmin(me, "severity levels");
+  const list = await listSeverities(env, ws.id);
+  const i = list.findIndex((s) => s.key === key);
+  if (i < 0) throw notFound("Severity");
+  if (list.length === 1) throw badRequest("Keep at least one severity level");
+  const target = moveTo ? list.find((s) => s.key === moveTo && s.key !== key) : (list[i + 1] ?? list[i - 1]);
+  if (!target) throw badRequest("Pick another severity to move its tickets to");
+  await materializeSeverities(env, ws.id);
+  const moved = await env.DB.prepare("UPDATE tickets SET severity = ?, updated_at = ? WHERE workspace_id = ? AND severity = ?").bind(target.key, nowIso(), ws.id, key).run();
+  await env.DB.prepare("DELETE FROM ticket_severities WHERE workspace_id = ? AND key = ?").bind(ws.id, key).run();
+  await notify(env, ws.id, { type: "tickets" });
+  return { moved: moved.meta.changes ?? 0, moved_to: target.key };
+}
+
+async function severityCounts(env: AppEnv, workspaceId: string) {
+  const r = await env.DB.prepare("SELECT severity, COUNT(*) AS n FROM tickets WHERE workspace_id = ? GROUP BY severity").bind(workspaceId).all<{ severity: string; n: number }>();
+  return new Map(r.results.map((x) => [x.severity, x.n]));
+}
 export const TICKET_STATUSES = ["open", "closed", "cancelled"] as const;
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
@@ -116,6 +218,78 @@ async function findTicket(env: AppEnv, ws: WorkspaceRow, ref: string) {
   return row;
 }
 
+// ---------- files (screenshots etc.), stored in R2 ----------
+
+export const MAX_TICKET_FILE_BYTES = 25 * 1024 * 1024;
+interface TicketFileRow {
+  id: string;
+  workspace_id: string;
+  ticket_id: string | null;
+  filename: string;
+  content_type: string;
+  size: number;
+  r2_key: string;
+  uploaded_by: string;
+  created_at: string;
+}
+const fileOut = (f: TicketFileRow) => ({
+  id: f.id,
+  ticket_id: f.ticket_id,
+  filename: f.filename,
+  content_type: f.content_type,
+  size: f.size,
+  uploaded_by: f.uploaded_by,
+  created_at: f.created_at,
+  url: `/api/ticket-files/${f.id}`,
+});
+
+/** Save uploaded files to R2. With no ticket they wait for the ticket being written to claim them. */
+export async function saveTicketFiles(env: AppEnv, ws: WorkspaceRow, actor: Actor, ticketId: string | null, files: File[]) {
+  if (!files.length) throw badRequest("No file uploaded");
+  if (files.length > 20) throw badRequest("Upload up to 20 files at a time");
+  const out: TicketFileRow[] = [];
+  for (const f of files) {
+    if (f.size > MAX_TICKET_FILE_BYTES) throw new HttpError(413, `${f.name || "A file"} is larger than 25 MB`);
+    const id = newId();
+    const filename = (f.name || "file").replace(/[^\w.\- ]+/g, "_").slice(0, 200) || "file";
+    const r2_key = `${ws.id}/tickets/${ticketId ?? "drafts"}/${id}/${filename}`;
+    const content_type = f.type || "application/octet-stream";
+    await env.FILES.put(r2_key, await f.arrayBuffer(), { httpMetadata: { contentType: content_type } });
+    const row: TicketFileRow = { id, workspace_id: ws.id, ticket_id: ticketId, filename, content_type, size: f.size, r2_key, uploaded_by: actor.member.id, created_at: nowIso() };
+    await env.DB.prepare("INSERT INTO ticket_files (id, workspace_id, ticket_id, filename, content_type, size, r2_key, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .bind(row.id, row.workspace_id, row.ticket_id, row.filename, row.content_type, row.size, row.r2_key, row.uploaded_by, row.created_at)
+      .run();
+    out.push(row);
+  }
+  return out.map(fileOut);
+}
+
+async function streamTicketFile(env: AppEnv, ws: WorkspaceRow, id: string) {
+  const f = await env.DB.prepare("SELECT * FROM ticket_files WHERE id = ? AND workspace_id = ?").bind(id, ws.id).first<TicketFileRow>();
+  if (!f) return new Response("Not found", { status: 404 });
+  const obj = await env.FILES.get(f.r2_key);
+  if (!obj) return new Response("Not found", { status: 404 });
+  const inline = /^(image\/(png|jpe?g|gif|webp|avif)|application\/pdf|text\/plain|video\/(mp4|webm))/.test(f.content_type);
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": f.content_type,
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${f.filename.replace(/"/g, "")}"`,
+      "Cache-Control": "private, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
+    },
+  });
+}
+
+async function deleteTicketFile(env: AppEnv, ws: WorkspaceRow, me: MemberRow, id: string) {
+  const f = await env.DB.prepare("SELECT * FROM ticket_files WHERE id = ? AND workspace_id = ?").bind(id, ws.id).first<TicketFileRow>();
+  if (!f) throw notFound("File");
+  if (me.role !== "admin" && f.uploaded_by !== me.id) throw forbidden("Only admins or whoever uploaded this file can delete it");
+  await env.DB.prepare("DELETE FROM ticket_files WHERE id = ?").bind(id).run();
+  await env.FILES.delete(f.r2_key);
+  if (f.ticket_id) await notify(env, ws.id, { type: "tickets" });
+}
+
 export async function getTicket(env: AppEnv, ws: WorkspaceRow, ref: string) {
   const t = await findTicket(env, ws, ref);
   const row = await env.DB.prepare(`${LIST_SQL} WHERE t.id = ?`).bind(t.id).first<ListRow>();
@@ -125,6 +299,7 @@ export async function getTicket(env: AppEnv, ws: WorkspaceRow, ref: string) {
     ...ticketOut(row!, labels.get(t.id) ?? []),
     description: t.description,
     entries: entries.map((e) => ({ ...e, data: e.data ? JSON.parse(e.data) : null })),
+    files: (await env.DB.prepare("SELECT * FROM ticket_files WHERE ticket_id = ? ORDER BY created_at").bind(t.id).all<TicketFileRow>()).results.map(fileOut),
   };
 }
 
@@ -141,9 +316,13 @@ async function checkMember(env: AppEnv, ws: WorkspaceRow, id: string | null | un
   return m.id;
 }
 
-function cleanSeverity(v: unknown): TicketSeverity {
-  if (!TICKET_SEVERITIES.includes(v as TicketSeverity)) throw badRequest("Severity must be low, medium, high or critical");
-  return v as TicketSeverity;
+/** A severity key or name (case-insensitive) → the key. */
+async function cleanSeverity(env: AppEnv, workspaceId: string, v: unknown): Promise<TicketSeverity> {
+  const list = await listSeverities(env, workspaceId);
+  const ref = String(v ?? "").trim().toLowerCase();
+  const hit = list.find((s) => s.key === ref) ?? list.find((s) => s.name.toLowerCase() === ref);
+  if (!hit) throw badRequest(`Unknown severity "${v}". Severities: ${list.map((s) => s.name).join(", ")}`);
+  return hit.key;
 }
 
 async function setTicketLabels(env: AppEnv, ticketId: string, actor: Actor, labels: LabelRow[]) {
@@ -170,26 +349,41 @@ export interface CreateTicketInput {
   customer_id?: string | null;
   customer_name?: string | null;
   customer_email?: string | null;
+  /**
+   * Customer details collected in the ticket form: everything for a new customer (its mandatory
+   * fields must be there), or the empty fields of an existing one (filled in, never overwritten).
+   */
+  customer_fields?: CustomerInput;
   owner_id?: string | null;
   handled_by?: string | null;
   /** Adds the "Escalated" label. */
   escalated?: boolean;
   labels?: string[];
   create_missing_labels?: boolean;
+  /** Files uploaded while writing the ticket (POST /api/ticket-files) to attach to it. */
+  file_ids?: string[];
 }
 
 export async function createTicket(env: AppEnv, ws: WorkspaceRow, actor: Actor, b: CreateTicketInput) {
   const title = b.title?.trim();
   if (!title || title.length > 200) throw badRequest("Title must be 1–200 characters");
-  const severity = cleanSeverity(b.severity ?? "medium");
+  const levels = await listSeverities(env, ws.id);
+  // Default: "medium" if the workspace still has it, else the middle level.
+  const severity = b.severity ? await cleanSeverity(env, ws.id, b.severity) : (levels.find((s) => s.key === "medium") ?? levels[Math.floor((levels.length - 1) / 2)]).key;
   const owner = await checkMember(env, ws, b.owner_id, "owner");
   const handler = await checkMember(env, ws, b.handled_by, "handled by");
   let customerId: string | null = null;
   let customerCreated = false;
   if (b.customer_id || b.customer_name?.trim()) {
-    const r = await resolveCustomer(env, ws, actor, { id: b.customer_id, name: b.customer_name ?? undefined, ...(b.customer_email ? { email: b.customer_email } : {}) });
+    const fields: CustomerInput = { ...(b.customer_fields ?? {}), ...(b.customer_email ? { email: b.customer_email } : {}) };
+    const r = await resolveCustomer(env, ws, actor, { ...fields, id: b.customer_id, name: b.customer_name ?? undefined });
     customerId = r.customer.id;
     customerCreated = r.created;
+    if (!r.created) {
+      // An existing customer: take any details the form filled in, and hold people to the mandatory ones.
+      const filled = await fillCustomer(env, ws, r.customer, fields);
+      if (filled.missing.length && actor.member.kind === "human") throw requiredError(filled.missing);
+    }
   }
   let labels = b.labels?.length ? await resolveLabels(env, ws, actor, b.labels, !!b.create_missing_labels) : [];
   if (b.escalated && !labels.some(isEscalatedLabel)) labels = [...labels, ...(await resolveLabels(env, ws, actor, [ESCALATED_LABEL], true))];
@@ -206,6 +400,13 @@ export async function createTicket(env: AppEnv, ws: WorkspaceRow, actor: Actor, 
     .run();
   if (labels.length) {
     await env.DB.batch(labels.map((l) => env.DB.prepare("INSERT INTO ticket_labels (ticket_id, label_id, created_at) VALUES (?,?,?)").bind(id, l.id, now)));
+  }
+  if (b.file_ids?.length) {
+    const ids = [...new Set(b.file_ids)].slice(0, 50);
+    // Only drafts this person uploaded in this workspace.
+    await env.DB.prepare(`UPDATE ticket_files SET ticket_id = ? WHERE workspace_id = ? AND uploaded_by = ? AND ticket_id IS NULL AND id IN (${ids.map(() => "?").join(",")})`)
+      .bind(id, ws.id, actor.member.id, ...ids)
+      .run();
   }
   await addEntry(env, id, actor, "event", "", { type: "created", customer_created: customerCreated });
   await logActivity(env, ws.id, actor, "ticket", id, "created", undefined, { key: ticketKey(counter!.n), title, severity });
@@ -246,9 +447,12 @@ export async function updateTicket(env: AppEnv, ws: WorkspaceRow, actor: Actor, 
     if (title !== t.title) set("title", title);
   }
   if (b.description !== undefined && b.description !== t.description) set("description", b.description.slice(0, 20000));
-  if (b.severity !== undefined && b.severity !== t.severity) {
-    set("severity", cleanSeverity(b.severity));
-    events.push({ type: "severity", from: t.severity, to: b.severity });
+  if (b.severity !== undefined) {
+    const next = await cleanSeverity(env, ws.id, b.severity);
+    if (next !== t.severity) {
+      set("severity", next);
+      events.push({ type: "severity", from: t.severity, to: next });
+    }
   }
   if (b.owner_id !== undefined && (b.owner_id || null) !== t.owner_id) {
     set("owner_id", await checkMember(env, ws, b.owner_id, "owner"));
@@ -322,11 +526,14 @@ export async function updateTicket(env: AppEnv, ws: WorkspaceRow, actor: Actor, 
 export async function deleteTicket(env: AppEnv, ws: WorkspaceRow, me: MemberRow, actor: Actor, ref: string) {
   const t = await findTicket(env, ws, ref);
   if (me.role !== "admin" && t.created_by !== me.id) throw forbidden("Only admins or whoever created this ticket can delete it");
+  const keys = (await env.DB.prepare("SELECT r2_key FROM ticket_files WHERE ticket_id = ?").bind(t.id).all<{ r2_key: string }>()).results.map((f) => f.r2_key);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM ticket_entries WHERE ticket_id = ?").bind(t.id),
     env.DB.prepare("DELETE FROM ticket_labels WHERE ticket_id = ?").bind(t.id),
+    env.DB.prepare("DELETE FROM ticket_files WHERE ticket_id = ?").bind(t.id),
     env.DB.prepare("DELETE FROM tickets WHERE id = ?").bind(t.id),
   ]);
+  if (keys.length) await env.FILES.delete(keys);
   await logActivity(env, ws.id, actor, "ticket", t.id, "deleted", { key: ticketKey(t.number), title: t.title });
   await notify(env, ws.id, { type: "tickets" });
 }
@@ -343,6 +550,48 @@ ticketRoutes.use("/api/tickets/*", async (c, next) => {
 ticketRoutes.use("/api/tickets", async (c, next) => {
   if (!c.get("ws").tickets_enabled) throw new HttpError(404, "Tickets are turned off for this workspace. An admin can turn them on in Workspace settings.");
   await next();
+});
+
+// Severity levels (anyone reads; admins edit). Gated like the rest of tickets.
+for (const path of ["/api/ticket-severities", "/api/ticket-severities/*"]) {
+  ticketRoutes.use(path, async (c, next) => {
+    if (!c.get("ws").tickets_enabled) throw new HttpError(404, "Tickets are turned off for this workspace. An admin can turn them on in Workspace settings.");
+    await next();
+  });
+}
+ticketRoutes.get("/api/ticket-severities", async (c) => {
+  const ws = c.get("ws");
+  const counts = await severityCounts(c.env, ws.id);
+  return c.json((await listSeverities(c.env, ws.id)).map((s) => ({ ...s, ticket_count: counts.get(s.key) ?? 0 })));
+});
+ticketRoutes.post("/api/ticket-severities", async (c) => c.json(await createSeverity(c.env, c.get("ws"), c.get("me"), await c.req.json()), 201));
+ticketRoutes.put("/api/ticket-severities/order", async (c) => c.json(await reorderSeverities(c.env, c.get("ws"), c.get("me"), (await c.req.json<{ keys?: unknown }>()).keys)));
+ticketRoutes.patch("/api/ticket-severities/:key", async (c) => c.json(await updateSeverity(c.env, c.get("ws"), c.get("me"), c.req.param("key"), await c.req.json())));
+ticketRoutes.delete("/api/ticket-severities/:key", async (c) =>
+  c.json(await deleteSeverity(c.env, c.get("ws"), c.get("me"), c.req.param("key"), c.req.query("move_to") || undefined)),
+);
+
+// Files: upload while writing a new ticket, upload onto a ticket, view, delete.
+for (const path of ["/api/ticket-files", "/api/ticket-files/*"]) {
+  ticketRoutes.use(path, async (c, next) => {
+    if (!c.get("ws").tickets_enabled) throw new HttpError(404, "Tickets are turned off for this workspace. An admin can turn them on in Workspace settings.");
+    await next();
+  });
+}
+const formFiles = async (c: { req: { formData: () => Promise<FormData> } }) =>
+  (await c.req.formData()).getAll("file").filter((f): f is File => typeof f !== "string");
+ticketRoutes.post("/api/ticket-files", async (c) => c.json(await saveTicketFiles(c.env, c.get("ws"), c.get("actor"), null, await formFiles(c)), 201));
+ticketRoutes.get("/api/ticket-files/:id", async (c) => streamTicketFile(c.env, c.get("ws"), c.req.param("id")));
+ticketRoutes.delete("/api/ticket-files/:id", async (c) => (await deleteTicketFile(c.env, c.get("ws"), c.get("me"), c.req.param("id")), c.json({ ok: true })));
+/** ?inline=1 when the files were pasted into the description or a comment (no separate thread event). */
+ticketRoutes.post("/api/tickets/:ref/files", async (c) => {
+  const ws = c.get("ws");
+  const t = await findTicket(c.env, ws, c.req.param("ref"));
+  const out = await saveTicketFiles(c.env, ws, c.get("actor"), t.id, await formFiles(c));
+  if (!c.req.query("inline")) await addEntry(c.env, t.id, c.get("actor"), "event", "", { type: "files", names: out.map((f) => f.filename) });
+  await c.env.DB.prepare("UPDATE tickets SET updated_at = ? WHERE id = ?").bind(nowIso(), t.id).run();
+  await notify(c.env, ws.id, { type: "tickets" });
+  return c.json(out, 201);
 });
 
 ticketRoutes.get("/api/tickets", async (c) => c.json(await listTickets(c.env, c.get("ws"), { customerId: c.req.query("customer") || undefined })));

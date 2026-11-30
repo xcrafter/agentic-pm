@@ -37,13 +37,13 @@ export const DEFAULT_STATUSES: StatusDef[] = [
 const isBuiltin = (key: string): key is TaskStatus => (TASK_STATUSES as readonly string[]).includes(key);
 const HEX = /^#[0-9a-f]{6}$/i;
 
-function cleanName(raw: unknown, what: string) {
+export function cleanName(raw: unknown, what: string) {
   const name = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
   if (!name) throw badRequest(`${what} name is required`);
   if (name.length > 40) throw badRequest(`${what} name is too long (40 characters at most)`);
   return name;
 }
-function cleanColor(raw: unknown, fallback: string) {
+export function cleanColor(raw: unknown, fallback: string) {
   if (raw === undefined || raw === null || raw === "") return fallback;
   if (typeof raw !== "string" || !HEX.test(raw)) throw badRequest("Color must look like #2b6feb");
   return raw.toLowerCase();
@@ -75,7 +75,7 @@ export async function resolveStatus(env: AppEnv, workspaceId: string, ref: strin
 /** The status a task shows: its custom status if it has one, otherwise its built-in status. */
 export const statusKeyOf = (t: Pick<TaskRow, "status" | "status_key">) => t.status_key ?? t.status;
 
-function slug(name: string) {
+export function slug(name: string) {
   return (
     name
       .toLowerCase()
@@ -86,7 +86,7 @@ function slug(name: string) {
   );
 }
 
-function requireAdmin(me: MemberRow) {
+export function requireAdmin(me: MemberRow) {
   if (me.kind !== "human" || me.role !== "admin") throw forbidden("Only admins can change task statuses");
 }
 

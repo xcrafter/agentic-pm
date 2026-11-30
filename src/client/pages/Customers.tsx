@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building, Lightbulb, MessageSquareQuote, Pencil, Pin, PinOff, Plus, Search, Trash2, UserPlus, Users, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { SeverityTag } from "./Tickets";
-import { type Customer, type CustomerRequest, type Idea, type IdeaRequest, type RequestListItem, type RequestStatus, type Ticket, api } from "../api";
+import { type Customer, type CustomerField, type CustomerRequest, type Idea, type IdeaRequest, type RequestListItem, type RequestStatus, type Ticket, api } from "../api";
 import {
   Button,
   DeleteButton,
@@ -22,6 +22,75 @@ import {
   useMe,
   useMembers,
 } from "../components";
+
+export const useCustomerFields = () => useQuery({ queryKey: ["customer-fields"], queryFn: () => api.get<CustomerField[]>("/api/customer-fields"), staleTime: 60_000 });
+
+/** Values for a customer form: built-in fields and custom ones share one flat map of strings. */
+export type CustomerValues = Record<string, string>;
+export const customerValuesOf = (c: Customer | undefined | null, fields: CustomerField[]): CustomerValues =>
+  Object.fromEntries(
+    fields.map((f) => {
+      const v = c ? (f.builtin ? (c as unknown as Record<string, unknown>)[f.key] : c.custom?.[f.key]) : undefined;
+      return [f.key, v == null ? "" : String(v)];
+    }),
+  );
+/** Shape the values for the API: built-ins at the top level, the rest under `custom`. */
+export const customerPayload = (values: CustomerValues, fields: CustomerField[]) => {
+  const out: Record<string, unknown> = { custom: {} as Record<string, string> };
+  for (const f of fields) {
+    if (!(f.key in values)) continue;
+    if (f.builtin) out[f.key] = values[f.key];
+    else (out.custom as Record<string, string>)[f.key] = values[f.key];
+  }
+  return out;
+};
+/** Labels of mandatory fields still empty. */
+export const missingFields = (values: CustomerValues, fields: CustomerField[]) => fields.filter((f) => f.required && !(values[f.key] ?? "").trim());
+
+/** The workspace's customer fields as form inputs (mandatory ones marked). */
+export function CustomerFieldInputs({ fields, values, onChange, compact }: { fields: CustomerField[]; values: CustomerValues; onChange: (v: CustomerValues) => void; compact?: boolean }) {
+  const set = (k: string, v: string) => onChange({ ...values, [k]: v });
+  return (
+    <div className={cx("grid gap-3", compact ? "sm:grid-cols-2" : "grid-cols-2")}>
+      {fields.map((f) => {
+        const label = (
+          <span className="mb-1.5 block text-[13px] font-medium">
+            {f.label}
+            {f.required && <span className="ml-0.5 text-danger" title="Required">*</span>}
+          </span>
+        );
+        const v = values[f.key] ?? "";
+        const common = { "aria-label": f.label, required: f.required, value: v };
+        return (
+          <label key={f.key} className={cx("block", f.type === "longtext" && "col-span-full")}>
+            {label}
+            {f.type === "longtext" ? (
+              <textarea className={textareaClass} rows={2} {...common} onChange={(e) => set(f.key, e.target.value)} />
+            ) : f.type === "select" ? (
+              <select className={inputClass} {...common} onChange={(e) => set(f.key, e.target.value)}>
+                <option value="">—</option>
+                {f.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className={inputClass}
+                {...common}
+                type={f.type === "email" ? "email" : f.type === "date" ? "date" : f.type === "phone" ? "tel" : "text"}
+                inputMode={f.type === "number" ? "decimal" : undefined}
+                placeholder={f.key === "domain" ? "brand.com" : f.key === "plan" ? "Growth" : f.key === "mrr" ? "99" : f.type === "url" ? "https://…" : undefined}
+                onChange={(e) => set(f.key, e.target.value)}
+              />
+            )}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
 
 export const useCustomers = () => useQuery({ queryKey: ["customers"], queryFn: () => api.get<(Customer & { requests: number })[]>("/api/customers") });
 const today = () => new Date().toISOString().slice(0, 10);
@@ -147,8 +216,13 @@ export function LogRequestModal({ open, onClose, ideaId, onLogged }: { open: boo
   const [feature, setFeature] = useState<Feature>(null);
   const [note, setNote] = useState("");
   const [date, setDate] = useState(today());
+  const fields = useCustomerFields().data ?? [];
+  const required = fields.filter((f) => f.required);
+  const [values, setValues] = useState<CustomerValues>({});
+  const isNew = !!customer && !customer.id;
   useEffect(() => {
     if (open) {
+      setValues({});
       setCustomer(null);
       setFeature(null);
       setNote("");
@@ -160,6 +234,7 @@ export function LogRequestModal({ open, onClose, ideaId, onLogged }: { open: boo
       api.post<{ idea: Idea; already_requested: boolean }>("/api/feature-requests", {
         customer_id: customer?.id,
         customer_name: customer?.name,
+        ...(isNew ? { customer: customerPayload(values, required) } : {}),
         idea_id: ideaId ?? feature?.id,
         title: ideaId ? undefined : feature?.title,
         note,
@@ -173,7 +248,7 @@ export function LogRequestModal({ open, onClose, ideaId, onLogged }: { open: boo
       onClose();
     },
   });
-  const ready = !!customer && (ideaId || feature);
+  const ready = !!customer && (ideaId || feature) && !(isNew && missingFields(values, required).length);
   return (
     <Modal open={open} onClose={onClose} wide title={<><MessageSquareQuote size={16} className="text-ink-3" /> Log a feature request</>}>
       <form
@@ -187,6 +262,12 @@ export function LogRequestModal({ open, onClose, ideaId, onLogged }: { open: boo
             <span className="mb-1.5 block text-[13px] font-medium">Customer</span>
             <CustomerPicker value={customer} onChange={setCustomer} autoFocus />
           </label>
+          {isNew && required.length > 0 && (
+            <div className="rounded-lg border border-line bg-panel p-3">
+              <p className="mb-2 text-[12px] text-ink-3">New customer: your workspace needs these details.</p>
+              <CustomerFieldInputs fields={required} values={values} onChange={setValues} compact />
+            </div>
+          )}
           {!ideaId && (
             <label className="block">
               <span className="mb-1.5 block text-[13px] font-medium">What they asked for</span>
@@ -641,20 +722,21 @@ export function CustomersPage() {
 
 function CustomerModal({ open, onClose, onSaved, customer }: { open: boolean; onClose: () => void; onSaved?: (c: Customer) => void; customer?: Customer }) {
   const qc = useQueryClient();
-  const [f, setF] = useState({ name: "", domain: "", email: "", plan: "", mrr: "", notes: "" });
+  const fields = useCustomerFields().data ?? [];
+  const [name, setName] = useState("");
+  const [values, setValues] = useState<CustomerValues>({});
   useEffect(() => {
-    if (open)
-      setF({
-        name: customer?.name ?? "",
-        domain: customer?.domain ?? "",
-        email: customer?.email ?? "",
-        plan: customer?.plan ?? "",
-        mrr: customer?.mrr != null ? String(customer.mrr) : "",
-        notes: customer?.notes ?? "",
-      });
-  }, [open, customer]);
+    if (open) {
+      setName(customer?.name ?? "");
+      setValues(customerValuesOf(customer, fields));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, customer, fields.length]);
   const save = useMutation({
-    mutationFn: () => (customer ? api.patch<Customer>(`/api/customers/${customer.id}`, f) : api.post<Customer>("/api/customers", f)),
+    mutationFn: () => {
+      const body = { name, ...customerPayload(values, fields) };
+      return customer ? api.patch<Customer>(`/api/customers/${customer.id}`, body) : api.post<Customer>("/api/customers", body);
+    },
     onSuccess: (c) => {
       qc.invalidateQueries({ queryKey: ["customers"] });
       qc.invalidateQueries({ queryKey: ["customer"] });
@@ -662,39 +744,31 @@ function CustomerModal({ open, onClose, onSaved, customer }: { open: boolean; on
       onClose();
     },
   });
-  const field = (k: keyof typeof f, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <label className="block">
-      <span className="mb-1.5 block text-[13px] font-medium">{label}</span>
-      <input className={inputClass} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...props} />
-    </label>
-  );
+  // New customers must have every mandatory field; existing ones just can't clear one that was filled.
+  const missing = customer ? [] : missingFields(values, fields);
   return (
     <Modal open={open} onClose={onClose} title={customer ? `Edit ${customer.name}` : "Add customer"}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (f.name.trim()) save.mutate();
+          if (name.trim() && !missing.length) save.mutate();
         }}
       >
-        <div className="space-y-3 p-4">
-          {field("name", "Name", { autoFocus: true, placeholder: "Brand or company", required: true })}
-          <div className="grid grid-cols-2 gap-3">
-            {field("domain", "Store or website", { placeholder: "brand.myshopify.com" })}
-            {field("email", "Contact email", { type: "email" })}
-            {field("plan", "Plan", { placeholder: "Growth" })}
-            {field("mrr", "MRR", { inputMode: "decimal", placeholder: "99" })}
-          </div>
+        <div className="max-h-[70vh] space-y-3 overflow-y-auto p-4">
           <label className="block">
-            <span className="mb-1.5 block text-[13px] font-medium">Notes</span>
-            <textarea className={textareaClass} rows={2} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+            <span className="mb-1.5 block text-[13px] font-medium">
+              Name<span className="ml-0.5 text-danger">*</span>
+            </span>
+            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Brand or company" required />
           </label>
+          <CustomerFieldInputs fields={fields} values={values} onChange={setValues} />
           {save.error && <p className="text-[13px] text-danger">{(save.error as Error).message}</p>}
         </div>
-        <ModalFooter>
+        <ModalFooter hint={missing.length ? `Required: ${missing.map((f) => f.label).join(", ")}` : undefined}>
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!f.name.trim() || save.isPending}>
+          <Button variant="primary" disabled={!name.trim() || !!missing.length || save.isPending}>
             {save.isPending ? "Saving…" : customer ? "Save" : "Add customer"}
           </Button>
         </ModalFooter>
@@ -720,6 +794,7 @@ function CustomerPanel({ id, onClose }: { id: string; onClose: () => void }) {
   });
   const c = q.data;
   const ticketsOn = !!useMe().data?.workspace?.tickets_enabled;
+  const fields = useCustomerFields().data ?? [];
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-canvas md:static md:z-auto md:w-[420px] md:shrink-0 md:border-l md:border-line">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -733,15 +808,35 @@ function CustomerPanel({ id, onClose }: { id: string; onClose: () => void }) {
         <p className="p-4 text-[13px] text-ink-3">{q.error ? (q.error as Error).message : "Loading…"}</p>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
-          <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-[13px]">
-            <dt className="text-ink-3">Store / site</dt>
-            <dd className="truncate">{c.domain ? <a className="text-accent hover:underline" href={`https://${c.domain}`} target="_blank" rel="noreferrer noopener">{c.domain}</a> : "—"}</dd>
-            <dt className="text-ink-3">Email</dt>
-            <dd className="truncate">{c.email ?? "—"}</dd>
-            <dt className="text-ink-3">Plan</dt>
-            <dd>{c.plan ? <Tag>{c.plan}</Tag> : "—"}</dd>
-            <dt className="text-ink-3">MRR</dt>
-            <dd>{c.mrr != null ? money(c.mrr) : "—"}</dd>
+          <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-[13px]">
+            {fields
+              .filter((f) => f.key !== "notes")
+              .map((f) => {
+                const v = f.builtin ? (c as unknown as Record<string, unknown>)[f.key] : c.custom?.[f.key];
+                const empty = v == null || v === "";
+                return (
+                  <Fragment key={f.key}>
+                    <dt className="truncate text-ink-3">{f.label}</dt>
+                    <dd className="truncate">
+                      {empty ? (
+                        f.required ? <span className="text-[12px] text-[#e5791d]">Missing (required)</span> : "—"
+                      ) : f.key === "domain" ? (
+                        <a className="text-accent hover:underline" href={`https://${v}`} target="_blank" rel="noreferrer noopener">{String(v)}</a>
+                      ) : f.key === "plan" ? (
+                        <Tag>{String(v)}</Tag>
+                      ) : f.key === "mrr" ? (
+                        money(Number(v))
+                      ) : f.type === "url" ? (
+                        <a className="text-accent hover:underline" href={/^https?:/.test(String(v)) ? String(v) : `https://${v}`} target="_blank" rel="noreferrer noopener">{String(v)}</a>
+                      ) : f.type === "email" ? (
+                        <a className="text-accent hover:underline" href={`mailto:${v}`}>{String(v)}</a>
+                      ) : (
+                        String(v)
+                      )}
+                    </dd>
+                  </Fragment>
+                );
+              })}
             <dt className="text-ink-3">Added</dt>
             <dd className="text-ink-2">{timeAgo(c.created_at)}</dd>
           </dl>

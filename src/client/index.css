@@ -114,6 +114,8 @@ body {
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--c-line); padding: 4px 8px; }
 .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--c-line); }
+.ProseMirror img { max-width: 100%; border-radius: 8px; border: 1px solid var(--c-line); margin: 4px 0; }
+.ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--c-accent, #2b6feb); }
 .md .mention { background: var(--c-accent-soft); color: var(--c-accent); border-radius: 4px; padding: 0 3px; font-weight: 500; }
 
 /* Tiptap editor */
