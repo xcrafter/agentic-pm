@@ -386,6 +386,8 @@ export interface Customer {
   plan: string | null;
   mrr: number | null;
   notes: string;
+  /** Custom field values by field key. */
+  custom: Record<string, string | number>;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -441,11 +443,24 @@ export interface EmailLog {
 }
 
 // ---------- Tickets ----------
-export type TicketSeverity = "low" | "medium" | "high" | "critical";
+/** A severity level's key (the workspace edits its levels). */
+export type TicketSeverity = string;
+export interface SeverityDef {
+  key: string;
+  name: string;
+  color: string;
+  position: number;
+  ticket_count?: number;
+}
+/** Most severe first; used until the workspace's own levels load. */
+export const DEFAULT_SEVERITIES: SeverityDef[] = [
+  { key: "critical", name: "Critical", color: "#d64545", position: 1000 },
+  { key: "high", name: "High", color: "#e5791d", position: 2000 },
+  { key: "medium", name: "Medium", color: "#c9a227", position: 3000 },
+  { key: "low", name: "Low", color: "#8a8d93", position: 4000 },
+];
 export type TicketStatus = "open" | "closed" | "cancelled";
-export const TICKET_SEVERITIES: TicketSeverity[] = ["critical", "high", "medium", "low"];
 export const TICKET_STATUSES: TicketStatus[] = ["open", "closed", "cancelled"];
-export const SEVERITY_LABEL: Record<TicketSeverity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 export const TICKET_STATUS_LABEL: Record<TicketStatus, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
 export interface Ticket {
   id: string;
@@ -476,7 +491,30 @@ export interface TicketEntry {
   data: Record<string, unknown> | null;
   created_at: string;
 }
+export interface TicketFile {
+  id: string;
+  ticket_id: string | null;
+  filename: string;
+  content_type: string;
+  size: number;
+  uploaded_by: string;
+  created_at: string;
+  url: string;
+}
 export interface TicketDetail extends Ticket {
   description: string;
   entries: TicketEntry[];
+  files: TicketFile[];
+}
+
+// ---------- Customer fields ----------
+export type FieldType = "text" | "longtext" | "number" | "email" | "phone" | "url" | "date" | "select";
+export interface CustomerField {
+  key: string;
+  label: string;
+  type: FieldType;
+  options: string[];
+  required: boolean;
+  builtin: boolean;
+  position: number;
 }

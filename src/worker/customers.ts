@@ -7,6 +7,7 @@ import type { Actor, MemberRow, WorkspaceRow } from "./domain";
 import { logActivity, notify } from "./domain";
 import { type RequestStatus, REQUEST_STATUSES, createIdea, getIdea, requestStatusFor } from "./ideas";
 import { type AppEnv, HttpError, badRequest, forbidden, newId, notFound, nowIso } from "./util";
+import { cleanCustomValues, isHuman, listCustomerFields, missingRequired } from "./customerFields";
 
 export interface CustomerRow {
   id: string;
@@ -17,6 +18,8 @@ export interface CustomerRow {
   plan: string | null;
   mrr: number | null;
   notes: string;
+  /** JSON object of custom field values. */
+  custom: string;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -29,7 +32,42 @@ export interface CustomerInput {
   plan?: string | null;
   mrr?: number | string | null;
   notes?: string;
+  /** Custom field values, by field key. */
+  custom?: Record<string, unknown>;
 }
+
+/** A customer as the API returns it: custom values parsed. */
+export const customerOut = <T extends { custom?: string | null }>(c: T): Omit<T, "custom"> & { custom: Record<string, unknown> } => ({
+  ...c,
+  custom: JSON.parse(c.custom || "{}") as Record<string, unknown>,
+});
+
+const requiredError = (missing: string[]) => badRequest(`Fill in the required customer field${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
+
+/**
+ * Fill in an existing customer's empty fields from `input` (never overwrites), then report which
+ * required fields are still empty. Used by the new-ticket form for customers missing details.
+ */
+export async function fillCustomer(env: AppEnv, ws: WorkspaceRow, customer: CustomerRow, input: CustomerInput) {
+  const fields = await listCustomerFields(env, ws.id);
+  const f = cleanFields({ ...input, name: undefined });
+  const cur = JSON.parse(customer.custom || "{}") as Record<string, unknown>;
+  const custom = cleanCustomValues(fields, input.custom);
+  const empty = (v: unknown) => v === undefined || v === null || String(v).trim() === "";
+  const sets: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(f)) if (!empty(v) && empty((customer as unknown as Record<string, unknown>)[k])) sets[k] = v;
+  let customChanged = false;
+  for (const [k, v] of Object.entries(custom)) if (!empty(v) && empty(cur[k])) ((cur[k] = v), (customChanged = true));
+  if (customChanged) sets.custom = JSON.stringify(cur);
+  const cols = Object.keys(sets);
+  if (cols.length) {
+    await env.DB.prepare(`UPDATE customers SET ${cols.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).bind(...cols.map((k) => sets[k]), nowIso(), customer.id).run();
+    await notify(env, ws.id, { type: "customers" });
+  }
+  const next = { ...customer, ...sets } as CustomerRow;
+  return { customer: next, missing: missingRequired(fields, next as unknown as Record<string, unknown>, cur) };
+}
+export { requiredError };
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -66,14 +104,21 @@ function cleanFields(input: CustomerInput) {
 export async function createCustomer(env: AppEnv, ws: WorkspaceRow, actor: Actor, input: CustomerInput) {
   const f = cleanFields(input);
   if (!f.name) throw badRequest("Customer name is required");
+  const fields = await listCustomerFields(env, ws.id);
+  const custom = Object.fromEntries(Object.entries(cleanCustomValues(fields, input.custom)).filter(([, v]) => v !== null));
+  // People must fill in the workspace's mandatory fields; agents creating a customer by name aren't held to them.
+  if (isHuman(actor)) {
+    const missing = missingRequired(fields, f as Record<string, unknown>, custom);
+    if (missing.length) throw requiredError(missing);
+  }
   const dup = await env.DB.prepare("SELECT id FROM customers WHERE workspace_id = ? AND name = ? COLLATE NOCASE").bind(ws.id, f.name).first();
   if (dup) throw new HttpError(409, `There's already a customer called “${f.name}”`);
   const now = nowIso();
   const id = newId();
   await env.DB.prepare(
-    "INSERT INTO customers (id, workspace_id, name, domain, email, plan, mrr, notes, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO customers (id, workspace_id, name, domain, email, plan, mrr, notes, custom, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
   )
-    .bind(id, ws.id, f.name, f.domain ?? null, f.email ?? null, f.plan ?? null, f.mrr ?? null, f.notes ?? "", actor.member.id, now, now)
+    .bind(id, ws.id, f.name, f.domain ?? null, f.email ?? null, f.plan ?? null, f.mrr ?? null, f.notes ?? "", JSON.stringify(custom), actor.member.id, now, now)
     .run();
   await logActivity(env, ws.id, actor, "customer", id, "created", undefined, { name: f.name });
   await notify(env, ws.id, { type: "customers" });
@@ -147,7 +192,7 @@ export async function logFeatureRequest(
     }
   }
   const r = await addRequest(env, ws, actor, ideaId, customer, input.note, input.requestedAt);
-  return { idea: await getIdea(env, ws, ideaId), customer, customer_created: customerCreated, idea_created: ideaCreated, already_requested: r.already };
+  return { idea: await getIdea(env, ws, ideaId), customer: customerOut(customer), customer_created: customerCreated, idea_created: ideaCreated, already_requested: r.already };
 }
 
 export async function listCustomers(env: AppEnv, ws: WorkspaceRow) {
@@ -158,7 +203,7 @@ export async function listCustomers(env: AppEnv, ws: WorkspaceRow) {
   )
     .bind(ws.id)
     .all<CustomerRow & { requests: number; last_request: string | null }>();
-  return rows.results;
+  return rows.results.map(customerOut);
 }
 
 export async function getCustomer(env: AppEnv, ws: WorkspaceRow, id: string) {
@@ -172,7 +217,7 @@ export async function getCustomer(env: AppEnv, ws: WorkspaceRow, id: string) {
   )
     .bind(id)
     .all<{ id: string; idea_id: string; note: string; requested_at: string; added_by: string; idea_title: string; idea_status: string; idea_labels: string }>();
-  return { ...c, requests: reqs.results.map((r) => ({ ...r, idea_labels: JSON.parse(r.idea_labels || "[]") })) };
+  return { ...customerOut(c), requests: reqs.results.map((r) => ({ ...r, idea_labels: JSON.parse(r.idea_labels || "[]") })) };
 }
 
 // ---------- HTTP (signed-in people) ----------
@@ -183,13 +228,29 @@ export const customerRoutes = new Hono<{ Bindings: AppEnv; Variables: Vars }>();
 customerRoutes.get("/api/customers", async (c) => c.json(await listCustomers(c.env, c.get("ws"))));
 customerRoutes.get("/api/customers/:id", async (c) => c.json(await getCustomer(c.env, c.get("ws"), c.req.param("id"))));
 
-customerRoutes.post("/api/customers", async (c) => c.json(await createCustomer(c.env, c.get("ws"), c.get("actor"), await c.req.json<CustomerInput>()), 201));
+customerRoutes.post("/api/customers", async (c) => c.json(customerOut(await createCustomer(c.env, c.get("ws"), c.get("actor"), await c.req.json<CustomerInput>())), 201));
 
 customerRoutes.patch("/api/customers/:id", async (c) => {
   const ws = c.get("ws");
   const id = c.req.param("id");
-  await getCustomer(c.env, ws, id);
-  const f = cleanFields(await c.req.json<CustomerInput>());
+  const before = await getCustomer(c.env, ws, id);
+  const body = await c.req.json<CustomerInput>();
+  const f: Record<string, unknown> = cleanFields(body);
+  if (body.custom !== undefined) {
+    const fields = await listCustomerFields(c.env, ws.id);
+    const merged: Record<string, unknown> = { ...before.custom, ...cleanCustomValues(fields, body.custom) };
+    for (const k of Object.keys(merged)) if (merged[k] === null) delete merged[k];
+    f.custom = JSON.stringify(merged);
+  }
+  // A person can't clear a field the workspace made mandatory (missing ones can still be filled in later).
+  if (isHuman(c.get("actor"))) {
+    const fields = await listCustomerFields(c.env, ws.id);
+    const nextCustom = f.custom ? JSON.parse(f.custom as string) : before.custom;
+    const missingAfter = missingRequired(fields, { ...before, ...f }, nextCustom);
+    const missingBefore = missingRequired(fields, before as unknown as Record<string, unknown>, before.custom);
+    const cleared = missingAfter.filter((l) => !missingBefore.includes(l));
+    if (cleared.length) throw requiredError(cleared);
+  }
   if (f.name) {
     const dup = await c.env.DB.prepare("SELECT id FROM customers WHERE workspace_id = ? AND name = ? COLLATE NOCASE AND id != ?").bind(ws.id, f.name, id).first();
     if (dup) throw new HttpError(409, `There's already a customer called “${f.name}”`);

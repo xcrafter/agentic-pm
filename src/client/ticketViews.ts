@@ -2,7 +2,7 @@
  * Ticket list views: the same idea as task views (filters + sort + layout, built-in presets and saved
  * views shared with the workspace), with ticket fields: severity, escalation, customer, owner, handler.
  */
-import { type Ticket, type TicketSeverity, type TicketStatus, TICKET_SEVERITIES, TICKET_STATUSES } from "./api";
+import { type SeverityDef, type Ticket, type TicketSeverity, type TicketStatus, DEFAULT_SEVERITIES, TICKET_STATUSES } from "./api";
 
 export type TicketSortKey = "severity" | "created" | "updated" | "closed" | "status" | "title";
 export type CreatedFilter = "any" | "today" | "week" | "month";
@@ -56,7 +56,7 @@ export function normalizeTicketConfig(raw: unknown): TicketViewConfig {
     group: c.group === "severity" ? "severity" : "status",
     hideClosed: typeof c.hideClosed === "boolean" ? c.hideClosed : true,
     status: arr<TicketStatus>(c.status, TICKET_STATUSES),
-    severities: arr<TicketSeverity>(c.severities, TICKET_SEVERITIES),
+    severities: arr<TicketSeverity>(c.severities),
     escalated: c.escalated === "yes" || c.escalated === "no" ? c.escalated : "any",
     owners: arr<string>(c.owners),
     handlers: arr<string>(c.handlers),
@@ -136,13 +136,15 @@ export function applyTicketFilters(tickets: Ticket[], c: TicketViewConfig, meId:
   });
 }
 
-export const SEVERITY_ORDER: Record<TicketSeverity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const STATUS_ORDER: Record<TicketStatus, number> = { open: 0, closed: 1, cancelled: 2 };
 
-export function sortTickets(tickets: Ticket[], sort: TicketSortKey) {
+/** Sorts by `sort`; severity follows the workspace's level order (most severe first). */
+export function sortTickets(tickets: Ticket[], sort: TicketSortKey, severities: SeverityDef[] = DEFAULT_SEVERITIES) {
+  const order = new Map(severities.map((s, i) => [s.key, i]));
+  const rank = (t: Ticket) => order.get(t.severity) ?? 99;
   const byCreated = (a: Ticket, b: Ticket) => b.created_at.localeCompare(a.created_at);
   // Escalated tickets lead within the same severity.
-  const sev = (a: Ticket, b: Ticket) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || Number(b.escalated) - Number(a.escalated);
+  const sev = (a: Ticket, b: Ticket) => rank(a) - rank(b) || Number(b.escalated) - Number(a.escalated);
   const cmp: Record<TicketSortKey, (a: Ticket, b: Ticket) => number> = {
     severity: (a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || sev(a, b) || byCreated(a, b),
     created: byCreated,

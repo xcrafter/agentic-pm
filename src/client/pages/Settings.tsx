@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Bot, CircleDot, Globe, ImageUp, KeyRound, LifeBuoy, Mail, PanelLeft, Link2, RotateCcw, Settings, ShieldCheck, Tag as TagIcon, Trash2, Wand2, Webhook, X, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, Building, CircleDot, Globe, ImageUp, KeyRound, LifeBuoy, Mail, Signal, PanelLeft, Link2, RotateCcw, Settings, ShieldCheck, Tag as TagIcon, Trash2, Wand2, Webhook, X, Zap } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -12,6 +12,10 @@ import {
   type Status,
   type StatusDef,
   type WorkspaceInfo,
+  type CustomerField,
+  type FieldType,
+  type SeverityDef,
+  DEFAULT_SEVERITIES,
   DEFAULT_STATUSES,
   LABEL_COLORS,
   api,
@@ -206,6 +210,8 @@ export function SettingsPage() {
 
             <LabelSettings />
             <TicketSettings ws={ws} isAdmin={isAdmin} onSaved={setWs} />
+            {ws.tickets_enabled && <SeveritySettings isAdmin={isAdmin} />}
+            <CustomerFieldSettings isAdmin={isAdmin} />
 
             <AgentDispatch ws={ws} isAdmin={isAdmin} onSaved={setWs} />
 
@@ -1146,6 +1152,230 @@ function TicketSettings({ ws, isAdmin, onSaved }: { ws: WorkspaceInfo; isAdmin: 
           </p>
         )}
         {save.error && <p className="text-[12px] text-danger">{errorText(save.error)}</p>}
+      </div>
+    </Section>
+  );
+}
+
+/** Ticket severity levels: rename, recolor, reorder, add and remove (tickets move to another level). */
+function SeveritySettings({ isAdmin }: { isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["ticket-severities"], queryFn: () => api.get<SeverityDef[]>("/api/ticket-severities") });
+  const list = q.data ?? DEFAULT_SEVERITIES;
+  const [name, setName] = useState("");
+  const [color, setColor] = useState("#8a8d93");
+  const [notice, setNotice] = useState<string | null>(null);
+  const done = () => {
+    qc.invalidateQueries({ queryKey: ["ticket-severities"] });
+    qc.invalidateQueries({ queryKey: ["tickets"] });
+    qc.invalidateQueries({ queryKey: ["ticket"] });
+  };
+  const update = useMutation({ mutationFn: ({ key, body }: { key: string; body: { name?: string; color?: string } }) => api.patch(`/api/ticket-severities/${key}`, body), onSettled: done });
+  const reorder = useMutation({
+    mutationFn: (keys: string[]) => api.put("/api/ticket-severities/order", { keys }),
+    onMutate: (keys) => qc.setQueryData<SeverityDef[]>(["ticket-severities"], (old) => keys.map((k) => (old ?? list).find((s) => s.key === k)!)),
+    onSettled: done,
+  });
+  const create = useMutation({
+    mutationFn: () => api.post<SeverityDef>("/api/ticket-severities", { name, color }),
+    onSuccess: () => (setName(""), done()),
+  });
+  const remove = useMutation({
+    mutationFn: (s: SeverityDef) => api.del<{ moved: number; moved_to: string }>(`/api/ticket-severities/${s.key}`),
+    onSuccess: (r, s) => {
+      setNotice(`Removed ${s.name}.${r.moved ? ` Its ${r.moved} ticket${r.moved === 1 ? " is" : "s are"} now ${list.find((x) => x.key === r.moved_to)?.name ?? r.moved_to}.` : ""}`);
+      done();
+    },
+  });
+  const move = (i: number, dir: -1 | 1) => {
+    const keys = list.map((s) => s.key);
+    [keys[i], keys[i + dir]] = [keys[i + dir], keys[i]];
+    reorder.mutate(keys);
+  };
+  const error = errorText(update.error || reorder.error || create.error || remove.error);
+  return (
+    <Section icon={<Signal size={15} />} title="Ticket severities" description="The levels a ticket can have, most severe first. Rename or recolor them, add your own, and drag the order with the arrows: it's how tickets sort by severity.">
+      <div className="max-w-xl space-y-3">
+        <ul className="divide-y divide-line rounded-lg border border-line">
+          {list.map((s, i) => {
+            const target = list[i + 1] ?? list[i - 1];
+            return (
+              <li key={s.key} className="flex items-center gap-1.5 py-1 pr-2 pl-1.5">
+                {isAdmin && (
+                  <span className="flex flex-col">
+                    <button type="button" aria-label={`Move ${s.name} up`} disabled={i === 0 || reorder.isPending} onClick={() => move(i, -1)} className="text-ink-3 hover:text-ink disabled:opacity-25">
+                      <ArrowUp size={12} />
+                    </button>
+                    <button type="button" aria-label={`Move ${s.name} down`} disabled={i === list.length - 1 || reorder.isPending} onClick={() => move(i, 1)} className="text-ink-3 hover:text-ink disabled:opacity-25">
+                      <ArrowDown size={12} />
+                    </button>
+                  </span>
+                )}
+                <ColorPicker label={`Color of ${s.name}`} value={s.color} disabled={!isAdmin} onChange={(c) => update.mutate({ key: s.key, body: { color: c } })} />
+                <Signal size={14} style={{ color: s.color }} className="shrink-0" />
+                <InlineName label={`Name of ${s.name}`} value={s.name} disabled={!isAdmin} onSave={(n) => update.mutate({ key: s.key, body: { name: n } })} />
+                <span className="w-20 shrink-0 text-right text-[12px] text-ink-3 tabular-nums">
+                  {s.ticket_count ?? 0} ticket{s.ticket_count === 1 ? "" : "s"}
+                </span>
+                {isAdmin && list.length > 1 && (
+                  <DeleteButton
+                    icon
+                    what="severity"
+                    name={s.name}
+                    detail={s.ticket_count ? `Its ${s.ticket_count} ticket${s.ticket_count === 1 ? " moves" : "s move"} to ${target?.name}.` : undefined}
+                    onDelete={() => remove.mutateAsync(s)}
+                    className="h-7 w-7"
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {isAdmin ? (
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (name.trim()) create.mutate();
+            }}
+          >
+            <ColorPicker label="Color of the new severity" value={color} onChange={setColor} />
+            <input className={cx(inputClass, "w-48 flex-1")} placeholder="New level, e.g. Blocker" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} aria-label="New severity name" />
+            <Button type="submit" disabled={!name.trim() || create.isPending}>
+              Add severity
+            </Button>
+          </form>
+        ) : (
+          <p className="text-[12px] text-ink-3">Only admins can change severities.</p>
+        )}
+        {notice && <p className="text-[12px] text-ink-2">{notice}</p>}
+        {error && <p className="text-[12px] text-danger">{error}</p>}
+      </div>
+    </Section>
+  );
+}
+
+const FIELD_TYPE_LABEL: Record<FieldType, string> = {
+  text: "Text",
+  longtext: "Long text",
+  number: "Number",
+  email: "Email",
+  phone: "Phone",
+  url: "Link",
+  date: "Date",
+  select: "Dropdown",
+};
+
+/** Customer fields: which are mandatory, their names and order, plus custom fields. */
+function CustomerFieldSettings({ isAdmin }: { isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["customer-fields"], queryFn: () => api.get<CustomerField[]>("/api/customer-fields") });
+  const list = q.data ?? [];
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState<FieldType>("text");
+  const [options, setOptions] = useState("");
+  const [required, setRequired] = useState(false);
+  const done = () => {
+    qc.invalidateQueries({ queryKey: ["customer-fields"] });
+    qc.invalidateQueries({ queryKey: ["customers"] });
+    qc.invalidateQueries({ queryKey: ["customer"] });
+  };
+  const update = useMutation({
+    mutationFn: ({ key, body }: { key: string; body: { label?: string; required?: boolean; options?: string[] } }) => api.patch(`/api/customer-fields/${key}`, body),
+    onMutate: ({ key, body }) => qc.setQueryData<CustomerField[]>(["customer-fields"], (old) => old?.map((f) => (f.key === key ? { ...f, ...body } : f))),
+    onSettled: done,
+  });
+  const reorder = useMutation({
+    mutationFn: (keys: string[]) => api.put("/api/customer-fields/order", { keys }),
+    onMutate: (keys) => qc.setQueryData<CustomerField[]>(["customer-fields"], (old) => keys.map((k) => old!.find((f) => f.key === k)!)),
+    onSettled: done,
+  });
+  const create = useMutation({
+    mutationFn: () =>
+      api.post("/api/customer-fields", { label, type, required, options: type === "select" ? options.split(",").map((o) => o.trim()).filter(Boolean) : undefined }),
+    onSuccess: () => (setLabel(""), setOptions(""), setRequired(false), done()),
+  });
+  const remove = useMutation({ mutationFn: (f: CustomerField) => api.del(`/api/customer-fields/${f.key}`), onSettled: done });
+  const move = (i: number, dir: -1 | 1) => {
+    const keys = list.map((f) => f.key);
+    [keys[i], keys[i + dir]] = [keys[i + dir], keys[i]];
+    reorder.mutate(keys);
+  };
+  const error = errorText(update.error || reorder.error || create.error || remove.error);
+  return (
+    <Section
+      icon={<Building size={15} />}
+      title="Customer fields"
+      description="What you record about each customer. Mark fields as required and they must be filled in whenever someone adds a customer, including from the new-ticket and feature-request forms. Add your own fields too."
+    >
+      <div className="max-w-xl space-y-3">
+        <ul className="divide-y divide-line rounded-lg border border-line">
+          <li className="flex items-center gap-2 py-1.5 pr-2 pl-3 text-[13px]">
+            <span className="flex-1 font-medium">Name</span>
+            <span className="text-[12px] text-ink-3">Text · always required</span>
+          </li>
+          {list.map((f, i) => (
+            <li key={f.key} className="flex items-center gap-1.5 py-1 pr-2 pl-1.5">
+              {isAdmin && (
+                <span className="flex flex-col">
+                  <button type="button" aria-label={`Move ${f.label} up`} disabled={i === 0 || reorder.isPending} onClick={() => move(i, -1)} className="text-ink-3 hover:text-ink disabled:opacity-25">
+                    <ArrowUp size={12} />
+                  </button>
+                  <button type="button" aria-label={`Move ${f.label} down`} disabled={i === list.length - 1 || reorder.isPending} onClick={() => move(i, 1)} className="text-ink-3 hover:text-ink disabled:opacity-25">
+                    <ArrowDown size={12} />
+                  </button>
+                </span>
+              )}
+              <InlineName label={`Name of ${f.label}`} value={f.label} disabled={!isAdmin} onSave={(n) => update.mutate({ key: f.key, body: { label: n } })} />
+              <span className="hidden shrink-0 text-[12px] text-ink-3 sm:inline" title={f.type === "select" ? f.options.join(", ") : undefined}>
+                {FIELD_TYPE_LABEL[f.type]}
+                {f.builtin ? " · built in" : ""}
+              </span>
+              <label className={cx("ml-2 flex shrink-0 items-center gap-1.5 text-[12px]", !isAdmin && "opacity-70")}>
+                <input type="checkbox" checked={f.required} disabled={!isAdmin} onChange={(e) => update.mutate({ key: f.key, body: { required: e.target.checked } })} />
+                Required
+              </label>
+              {isAdmin &&
+                (f.builtin ? (
+                  <span className="w-7" />
+                ) : (
+                  <DeleteButton icon what="field" name={f.label} detail="Values already saved on customers are hidden." onDelete={() => remove.mutateAsync(f)} className="h-7 w-7" />
+                ))}
+            </li>
+          ))}
+        </ul>
+        {isAdmin ? (
+          <form
+            className="space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (label.trim()) create.mutate();
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <input className={cx(inputClass, "w-48 flex-1")} placeholder="New field, e.g. Phone or Account ID" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} aria-label="New field name" />
+              <Menu
+                label="Field type"
+                trigger={<span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-canvas px-2 text-[13px] shadow-btn hover:bg-hover">{FIELD_TYPE_LABEL[type]}</span>}
+                value={type}
+                onChange={setType}
+                options={(Object.keys(FIELD_TYPE_LABEL) as FieldType[]).map((t) => ({ value: t, label: FIELD_TYPE_LABEL[t] }))}
+              />
+              <label className="flex items-center gap-1.5 text-[12px]">
+                <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} /> Required
+              </label>
+              <Button type="submit" disabled={!label.trim() || (type === "select" && !options.trim()) || create.isPending}>
+                Add field
+              </Button>
+            </div>
+            {type === "select" && (
+              <input className={inputClass} placeholder="Options, separated by commas: EU, US, APAC" value={options} onChange={(e) => setOptions(e.target.value)} aria-label="Dropdown options" />
+            )}
+          </form>
+        ) : (
+          <p className="text-[12px] text-ink-3">Only admins can change customer fields.</p>
+        )}
+        {error && <p className="text-[12px] text-danger">{error}</p>}
       </div>
     </Section>
   );

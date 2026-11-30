@@ -1,15 +1,33 @@
 import { EditorContent, useEditor } from "@tiptap/react";
-import type { Editor } from "@tiptap/core";
+import type { Editor, JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
+import Image from "@tiptap/extension-image";
 import { Code, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, Minus, Quote, Type } from "lucide-react";
 import { type ReactNode, forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Member } from "./api";
 import { Avatar, cx, useMembers } from "./components";
+
+export interface UploadedFile {
+  url: string;
+  filename: string;
+  content_type: string;
+}
+
+/** Insert uploaded files: images as images, anything else as a link. */
+export function insertUploaded(editor: Editor, files: UploadedFile[], at?: number) {
+  const content: JSONContent[] = files.flatMap((f): JSONContent[] =>
+    f.content_type.startsWith("image/")
+      ? [{ type: "image", attrs: { src: f.url, alt: f.filename } }]
+      : [{ type: "paragraph", content: [{ type: "text", text: f.filename, marks: [{ type: "link", attrs: { href: f.url } }] }] }],
+  );
+  const chain = editor.chain().focus();
+  (at !== undefined ? chain.insertContentAt(at, content) : chain.insertContent(content)).run();
+}
 
 export interface EditorHandle {
   getMarkdown: () => string;
@@ -135,8 +153,10 @@ export const RichEditor = forwardRef<
     autoFocus?: boolean;
     /** Typing "/" opens a menu of block types (headings, lists, to-dos, quote, code, divider). */
     slash?: boolean;
+    /** Pasting or dropping files uploads them with this and inserts them (images inline, other files as links). */
+    onUploadFiles?: (files: File[]) => Promise<UploadedFile[]>;
   }
->(function RichEditor({ initial = "", placeholder, onChange, onSubmit, className, autoFocus, slash }, ref) {
+>(function RichEditor({ initial = "", placeholder, onChange, onSubmit, className, autoFocus, slash, onUploadFiles }, ref) {
   const members = useMembers().data ?? [];
   const [mention, setMention] = useState<MentionState | null>(null);
   const [menu, setMenu] = useState<MentionState | null>(null);
@@ -146,8 +166,23 @@ export const RichEditor = forwardRef<
   const count = mention ? options.length : blocks.length;
 
   // The editor's key handler is created once, so it reads the live suggestion state through refs.
-  const live = useRef({ mention, options, menu, blocks, count, active, onSubmit, slash });
-  live.current = { mention, options, menu, blocks, count, active, onSubmit, slash };
+  const [uploading, setUploading] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const live = useRef({ mention, options, menu, blocks, count, active, onSubmit, slash, onUploadFiles });
+  live.current = { mention, options, menu, blocks, count, active, onSubmit, slash, onUploadFiles };
+  const upload = (files: File[], at?: number) => {
+    const fn = live.current.onUploadFiles;
+    if (!fn || !files.length) return false;
+    setUploading((n) => n + files.length);
+    setUploadError(null);
+    fn(files)
+      .then((done) => editorRef.current && insertUploaded(editorRef.current, done, at))
+      .catch((e: unknown) => setUploadError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setUploading((n) => n - files.length));
+    return true;
+  };
+  const uploadRef = useRef(upload);
+  uploadRef.current = upload;
   const editorRef = useRef<Editor | null>(null);
 
   const pick = (m: Member) => {
@@ -192,6 +227,7 @@ export const RichEditor = forwardRef<
       TaskList,
       TaskItem.configure({ nested: true }),
       Placeholder.configure({ placeholder: placeholder ?? (slash ? "Write something, or type “/” for headings, lists and more…" : "Write something… (Markdown shortcuts work)") }),
+      Image.configure({ inline: false, allowBase64: false }),
       Markdown,
     ],
     content: initial,
@@ -204,6 +240,20 @@ export const RichEditor = forwardRef<
     onSelectionUpdate: ({ editor }) => refresh(editor),
     onBlur: () => setTimeout(() => (setMention(null), setMenu(null)), 120),
     editorProps: {
+      // Pasted or dropped files (screenshots…) are uploaded, then inserted where they landed.
+      handlePaste: (_view, event) => {
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (!files.length || !live.current.onUploadFiles) return false;
+        event.preventDefault();
+        return uploadRef.current(files);
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (moved || !files.length || !live.current.onUploadFiles) return false;
+        event.preventDefault();
+        const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+        return uploadRef.current(files, pos);
+      },
       // Links open in a new tab on click (the text stays editable by selecting it or with the keyboard).
       handleClick: (view, _pos, event) => {
         const a = (event.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
@@ -267,6 +317,11 @@ export const RichEditor = forwardRef<
   return (
     <>
       <EditorContent editor={editor} className={cx("text-[14px]", className)} />
+      {(uploading > 0 || uploadError) && (
+        <p className={cx("mt-1 text-[12px]", uploadError ? "text-danger" : "text-ink-3")}>
+          {uploadError ?? `Uploading ${uploading} file${uploading > 1 ? "s" : ""}…`}
+        </p>
+      )}
       {mention &&
         options.length > 0 &&
         createPortal(

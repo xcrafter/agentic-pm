@@ -14,6 +14,7 @@ import {
   Layers,
   LifeBuoy,
   MoreHorizontal,
+  Paperclip,
   Plus,
   RotateCcw,
   Search,
@@ -35,10 +36,11 @@ import {
   type Ticket,
   type TicketDetail,
   type TicketEntry,
+  type TicketFile,
   type TicketSeverity,
   type TicketStatus,
-  SEVERITY_LABEL,
-  TICKET_SEVERITIES,
+  type SeverityDef,
+  DEFAULT_SEVERITIES,
   TICKET_STATUSES,
   TICKET_STATUS_LABEL,
   api,
@@ -91,18 +93,26 @@ import {
   ticketFilterCount,
 } from "../ticketViews";
 import { Segmented, ViewRow } from "./Board";
-import { CustomerPicker, useCustomers } from "./Customers";
+import { type CustomerValues, CustomerFieldInputs, CustomerPicker, customerPayload, customerValuesOf, missingFields, useCustomerFields, useCustomers } from "./Customers";
 
 // ---------- small pieces ----------
 
-const SEVERITY_TONE: Record<TicketSeverity, Tone> = { critical: "red", high: "orange", medium: "amber", low: "gray" };
+/** The workspace's severity levels, most severe first (the defaults until loaded). */
+export function useSeverities(): SeverityDef[] {
+  const on = !!useMe().data?.workspace?.tickets_enabled;
+  const q = useQuery({ queryKey: ["ticket-severities"], queryFn: () => api.get<SeverityDef[]>("/api/ticket-severities"), staleTime: 60_000, enabled: on });
+  return q.data ?? DEFAULT_SEVERITIES;
+}
+export const findSeverity = (list: SeverityDef[], key: string): SeverityDef => list.find((s) => s.key === key) ?? { key, name: key, color: "#8a8d93", position: 0 };
+const severityTint = (color: string) => ({ background: `color-mix(in srgb, ${color} 14%, transparent)`, color: `color-mix(in srgb, ${color} 85%, var(--c-ink, #111))` });
 const STATUS_TONE: Record<TicketStatus, Tone> = { open: "blue", closed: "green", cancelled: "gray" };
 
 export function SeverityTag({ severity }: { severity: TicketSeverity }) {
+  const def = findSeverity(useSeverities(), severity);
   return (
-    <Tag tone={SEVERITY_TONE[severity]}>
-      <Signal size={11} /> {SEVERITY_LABEL[severity]}
-    </Tag>
+    <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] px-1.5 text-[12px] font-medium whitespace-nowrap" style={severityTint(def.color)}>
+      <Signal size={11} /> <span className="truncate">{def.name}</span>
+    </span>
   );
 }
 export function TicketStatusTag({ status }: { status: TicketStatus }) {
@@ -116,7 +126,7 @@ export function TicketStatusTag({ status }: { status: TicketStatus }) {
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const fmtDateTime = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
-const severityOptions = TICKET_SEVERITIES.map((s) => ({ value: s, label: SEVERITY_LABEL[s], icon: <Signal size={13} className={s === "critical" ? "text-danger" : s === "high" ? "text-[#e5791d]" : "text-ink-3"} /> }));
+const severityOptions = (list: SeverityDef[]) => list.map((s) => ({ value: s.key, label: s.name, icon: <Signal size={13} style={{ color: s.color }} /> }));
 const statusOptions = TICKET_STATUSES.map((s) => ({ value: s, label: TICKET_STATUS_LABEL[s] }));
 function peopleOptions(members: Member[], none: string) {
   return assigneeOptions(members).map((o) => (o.value === "none" ? { ...o, label: none } : o));
@@ -189,7 +199,8 @@ export function TicketsPage() {
   const tickets = useTickets(enabled);
   const all = tickets.data ?? [];
   const memberName = (id: string) => byId.get(id)?.name ?? "";
-  const list = sortTickets(applyTicketFilters(all, cfg, meId, memberName), cfg.sort);
+  const severities = useSeverities();
+  const list = sortTickets(applyTicketFilters(all, cfg, meId, memberName), cfg.sort, severities);
   const closedHidden = cfg.hideClosed ? applyTicketFilters(all, { ...cfg, hideClosed: false }, meId, memberName).filter(isTicketClosed).length : 0;
   const filters = ticketFilterCount(cfg);
 
@@ -247,7 +258,7 @@ export function TicketsPage() {
 
   const columns: { value: string; label: ReactNode }[] =
     cfg.group === "severity"
-      ? TICKET_SEVERITIES.map((s) => ({ value: s, label: <SeverityTag severity={s} /> }))
+      ? severities.map((s) => ({ value: s.key, label: <SeverityTag severity={s.key} /> }))
       : TICKET_STATUSES.filter((s) => (cfg.status.length ? cfg.status.includes(s) : !cfg.hideClosed || s === "open")).map((s) => ({ value: s, label: <TicketStatusTag status={s} /> }));
   // With closed tickets hidden, still offer Closed / Cancelled as drop targets on the status board.
   const dropOnly = cfg.group === "status" && cfg.hideClosed && !cfg.status.length ? (["closed", "cancelled"] as const) : [];
@@ -368,6 +379,7 @@ function TicketToolbar(p: {
 }) {
   const { cfg, setCfg, members } = p;
   const me = useMe().data;
+  const severities = useSeverities();
   const labels = useLabels();
   const customers = useCustomers();
   const qc = useQueryClient();
@@ -527,12 +539,12 @@ function TicketToolbar(p: {
           width="w-48"
           trigger={
             <Chip active={!!cfg.severities.length}>
-              <Signal size={13} /> {cfg.severities.length ? `Severity: ${nameOf(cfg.severities, (s) => SEVERITY_LABEL[s as TicketSeverity])}` : "Severity"} <ChevronDown size={13} />
+              <Signal size={13} /> {cfg.severities.length ? `Severity: ${nameOf(cfg.severities, (s) => findSeverity(severities, s).name)}` : "Severity"} <ChevronDown size={13} />
             </Chip>
           }
           value={cfg.severities}
           onChange={(severities) => setCfg({ severities })}
-          options={severityOptions}
+          options={severityOptions(severities)}
         />
         <MultiSelect
           searchable
@@ -960,10 +972,20 @@ export function NewTicketModal({
   const allLabels = useLabels().data ?? [];
   const editor = useRef<EditorHandle>(null);
   const [title, setTitle] = useState("");
-  const [severity, setSeverity] = useState<TicketSeverity>("medium");
+  const severities = useSeverities();
+  const defaultSeverity = (severities.find((s) => s.key === "medium") ?? severities[Math.floor((severities.length - 1) / 2)]).key;
+  const [severity, setSeverity] = useState<TicketSeverity>(defaultSeverity);
   const [owner, setOwner] = useState("none");
   const [customer, setCustomer] = useState<Picked>(null);
-  const [email, setEmail] = useState("");
+  const fields = useCustomerFields().data ?? [];
+  const [values, setValues] = useState<CustomerValues>({});
+  const [allFields, setAllFields] = useState(false);
+  // Files uploaded while writing: pasted into the description (inline) or attached.
+  const [inlineIds, setInlineIds] = useState<string[]>([]);
+  const [attached, setAttached] = useState<TicketFile[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [labelIds, setLabelIds] = useState<string[]>([]);
   const [escalated, setEscalated] = useState(false);
   const [pickerKey, setPickerKey] = useState(0);
@@ -972,16 +994,47 @@ export function NewTicketModal({
   useEffect(() => {
     if (!open) return;
     setTitle("");
-    setSeverity(defaults?.severity ?? "medium");
+    setSeverity(defaults?.severity ?? defaultSeverity);
     setOwner(defaults?.ownerId ?? "none");
     const c = defaults?.customerId ? customers.data?.find((x) => x.id === defaults.customerId) : undefined;
     setCustomer(c ? { id: c.id, name: c.name } : null);
-    setEmail("");
+    setValues({});
+    setAllFields(false);
+    setInlineIds([]);
+    setAttached([]);
+    setUploadError(null);
     setLabelIds([]);
     setEscalated(!!defaults?.escalated);
     setPickerKey((k) => k + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Customer details: a new customer needs the mandatory fields (and may fill the rest);
+  // an existing one is asked only for mandatory fields it's missing.
+  const isNew = !!customer && !customer.id;
+  const existing = customer?.id ? customers.data?.find((x) => x.id === customer.id) : undefined;
+  const existingValues = customerValuesOf(existing, fields);
+  const required = fields.filter((f) => f.required);
+  const shownFields = isNew ? (allFields ? fields : required) : existing ? required.filter((f) => !existingValues[f.key]?.trim()) : [];
+  const stillMissing = missingFields(values, shownFields.filter((f) => f.required));
+
+  const uploadDrafts = async (files: File[]) => {
+    const out = await api.upload<TicketFile[]>("/api/ticket-files", files);
+    return out;
+  };
+  const attach = async (files: File[]) => {
+    if (!files.length) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const out = await uploadDrafts(files);
+      setAttached((a) => [...a, ...out]);
+    } catch (e) {
+      setUploadError((e as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const create = useMutation({
     mutationFn: () =>
@@ -991,10 +1044,11 @@ export function NewTicketModal({
         severity,
         owner_id: owner === "none" ? null : owner,
         customer_id: customer?.id ?? null,
-        customer_name: customer && !customer.id ? customer.name : null,
-        customer_email: customer && !customer.id && email.trim() ? email.trim() : null,
+        customer_name: isNew ? customer!.name : null,
+        customer_fields: shownFields.length ? customerPayload(values, shownFields) : undefined,
         labels: labelIds,
         escalated,
+        file_ids: [...inlineIds, ...attached.map((f) => f.id)],
       }),
     onSuccess: (t) => {
       qc.invalidateQueries({ queryKey: ["tickets"] });
@@ -1009,10 +1063,17 @@ export function NewTicketModal({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (title.trim()) create.mutate();
+          if (title.trim() && !stillMissing.length) create.mutate();
+        }}
+        onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
+        onDrop={(e) => {
+          // Files dropped outside the description are attached.
+          if (!e.dataTransfer.files.length || e.defaultPrevented) return;
+          e.preventDefault();
+          void attach(Array.from(e.dataTransfer.files));
         }}
       >
-        <div className="px-4 pt-4">
+        <div className="max-h-[75vh] overflow-y-auto px-4 pt-4">
           <div className="mb-3 text-[12px] font-medium text-ink-3">New ticket</div>
           <input
             autoFocus
@@ -1024,15 +1085,24 @@ export function NewTicketModal({
             className="w-full bg-transparent text-[18px] font-semibold tracking-[-0.01em] outline-none placeholder:text-ink-3"
           />
           <div className="mt-2 max-h-[30vh] overflow-auto text-[14px]">
-            <RichEditor key={pickerKey} ref={editor} placeholder="What the customer reported, steps, links…" onSubmit={() => title.trim() && create.mutate()} />
+            <RichEditor
+              key={pickerKey}
+              ref={editor}
+              placeholder="What the customer reported, steps, links… Paste or drop screenshots here."
+              onSubmit={() => title.trim() && !stillMissing.length && create.mutate()}
+              onUploadFiles={async (files) => {
+                const out = await uploadDrafts(files);
+                setInlineIds((ids) => [...ids, ...out.map((f) => f.id)]);
+                return out;
+              }}
+            />
           </div>
+          <FileStrip files={attached} onRemove={(f) => (setAttached((a) => a.filter((x) => x.id !== f.id)), void api.del(`/api/ticket-files/${f.id}`))} />
+          {(uploading || uploadError) && <p className={cx("mt-1 text-[12px]", uploadError ? "text-danger" : "text-ink-3")}>{uploadError ?? "Uploading…"}</p>}
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
               <div className="mb-1.5 text-[12px] font-medium text-ink-3">Customer</div>
-              <CustomerPicker key={pickerKey} value={customer} onChange={setCustomer} />
-              {customer && !customer.id && (
-                <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Their email (optional)" type="email" aria-label="New customer's email" className={cx(inputClass, "mt-1.5")} />
-              )}
+              <CustomerPicker key={pickerKey} value={customer} onChange={(c) => (setCustomer(c), setValues({}))} />
             </div>
             <div>
               <div className="mb-1.5 text-[12px] font-medium text-ink-3">Owner</div>
@@ -1050,18 +1120,45 @@ export function NewTicketModal({
               />
             </div>
           </div>
+          {(shownFields.length > 0 || isNew) && (
+            <div className="mt-3 rounded-lg border border-line bg-panel p-3">
+              <div className="mb-2 flex items-center gap-2 text-[12px] text-ink-3">
+                <Building size={12} />
+                {isNew ? (
+                  <span>
+                    New customer <span className="font-medium text-ink-2">“{customer!.name}”</span>
+                    {required.length ? ": fields marked * are required." : "."}
+                  </span>
+                ) : (
+                  <span>
+                    <span className="font-medium text-ink-2">{existing?.name}</span> is missing details your workspace requires.
+                  </span>
+                )}
+                {isNew && fields.length > required.length && (
+                  <button type="button" onClick={() => setAllFields((v) => !v)} className="ml-auto font-medium text-accent hover:underline">
+                    {allFields ? "Only required fields" : "Add more details"}
+                  </button>
+                )}
+              </div>
+              {shownFields.length > 0 ? (
+                <CustomerFieldInputs fields={shownFields} values={values} onChange={setValues} compact />
+              ) : (
+                <p className="text-[12px] text-ink-3">No other details needed.</p>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 px-4 py-3">
           <Menu
             label="Severity"
             trigger={
               <Chip>
-                <Signal size={13} /> {SEVERITY_LABEL[severity]}
+                <Signal size={13} style={{ color: findSeverity(severities, severity).color }} /> {findSeverity(severities, severity).name}
               </Chip>
             }
             value={severity}
             onChange={setSeverity}
-            options={severityOptions}
+            options={severityOptions(severities)}
           />
           <LabelPicker
             value={picked}
@@ -1078,18 +1175,62 @@ export function NewTicketModal({
               <Flame size={13} /> {escalated ? "Escalated" : "Escalate"}
             </Chip>
           </button>
+          <button type="button" onClick={() => fileInput.current?.click()}>
+            <Chip>
+              <Paperclip size={13} /> Attach files
+            </Chip>
+          </button>
+          <input ref={fileInput} type="file" multiple hidden onChange={(e) => (void attach(Array.from(e.target.files ?? [])), (e.target.value = ""))} />
         </div>
         {create.error && <p className="px-4 pb-3 text-[13px] text-danger">{(create.error as Error).message}</p>}
-        <ModalFooter hint={escalated ? "Adds the “Escalated” label." : "⌘ Enter to create"}>
+        <ModalFooter hint={stillMissing.length ? `Customer details required: ${stillMissing.map((f) => f.label).join(", ")}` : escalated ? "Adds the “Escalated” label." : "⌘ Enter to create"}>
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" disabled={!title.trim() || create.isPending}>
+          <Button type="submit" variant="primary" disabled={!title.trim() || !!stillMissing.length || uploading || create.isPending}>
             {create.isPending ? "Creating…" : "Create ticket"}
           </Button>
         </ModalFooter>
       </form>
     </Modal>
+  );
+}
+
+// ---------- files ----------
+
+const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+/** Thumbnails for images, chips for other files. */
+function FileStrip({ files, onRemove, canRemove = () => true }: { files: TicketFile[]; onRemove?: (f: TicketFile) => void; canRemove?: (f: TicketFile) => boolean }) {
+  if (!files.length) return null;
+  return (
+    <ul className="mt-2 flex flex-wrap gap-2">
+      {files.map((f) => (
+        <li key={f.id} className="group relative">
+          <a href={f.url} target="_blank" rel="noreferrer" title={`${f.filename} · ${fileSize(f.size)}`} className="block">
+            {f.content_type.startsWith("image/") ? (
+              <img src={f.url} alt={f.filename} loading="lazy" className="h-20 w-28 rounded-lg border border-line object-cover" />
+            ) : (
+              <span className="flex h-20 w-28 flex-col justify-center gap-1 rounded-lg border border-line bg-panel px-2 text-[12px]">
+                <Paperclip size={13} className="text-ink-3" />
+                <span className="truncate font-medium">{f.filename}</span>
+                <span className="text-ink-3">{fileSize(f.size)}</span>
+              </span>
+            )}
+          </a>
+          {onRemove && canRemove(f) && (
+            <button
+              type="button"
+              aria-label={`Remove ${f.filename}`}
+              onClick={() => onRemove(f)}
+              className="absolute -top-1.5 -right-1.5 hidden h-5 w-5 items-center justify-center rounded-full border border-line bg-canvas text-ink-3 shadow-card group-hover:flex hover:text-danger"
+            >
+              <X size={11} />
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -1109,6 +1250,7 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
   const me = useMe().data?.member;
   const customers = useCustomers();
   const q = useQuery({ queryKey: ["ticket", ticketKey], queryFn: () => api.get<TicketDetail>(`/api/tickets/${ticketKey}`) });
+  const severities = useSeverities();
   const t = q.data;
   const byId = new Map(members.map((m) => [m.id, m]));
   const [editing, setEditing] = useState(false);
@@ -1122,6 +1264,37 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
     mutationFn: (b: Record<string, unknown>) => api.patch<TicketDetail>(`/api/tickets/${ticketKey}`, b),
     onSuccess: (d) => (qc.setQueryData(["ticket", ticketKey], d), refresh()),
   });
+  // Files pasted into the description or a comment are stored on the ticket (in R2) and shown inline.
+  const uploadInline = (files: File[]) => api.upload<TicketFile[]>(`/api/tickets/${ticketKey}/files?inline=1`, files);
+  const attachInput = useRef<HTMLInputElement>(null);
+  const commentBox = useRef<HTMLTextAreaElement>(null);
+  const [commentUploading, setCommentUploading] = useState(false);
+  const attach = useMutation({
+    mutationFn: (files: File[]) => api.upload<TicketFile[]>(`/api/tickets/${ticketKey}/files`, files),
+    onSuccess: () => refresh(),
+  });
+  const removeFile = useMutation({ mutationFn: (f: TicketFile) => api.del(`/api/ticket-files/${f.id}`), onSuccess: () => refresh() });
+  /** Paste or drop screenshots into the comment box: upload, then insert them as Markdown at the cursor. */
+  const addToComment = async (files: File[]) => {
+    if (!files.length) return;
+    setCommentUploading(true);
+    try {
+      const out = await uploadInline(files);
+      const md = out.map((f) => (f.content_type.startsWith("image/") ? `![${f.filename}](${f.url})` : `[${f.filename}](${f.url})`)).join("\n");
+      const el = commentBox.current;
+      setComment((c) => {
+        const at = el ? el.selectionStart : c.length;
+        const before = c.slice(0, at);
+        return `${before}${before && !before.endsWith("\n") ? "\n" : ""}${md}\n${c.slice(at)}`;
+      });
+      refresh();
+    } catch (e) {
+      setCommentError((e as Error).message);
+    } finally {
+      setCommentUploading(false);
+    }
+  };
+  const [commentError, setCommentError] = useState<string | null>(null);
   const post = useMutation({
     mutationFn: () => api.post<TicketDetail>(`/api/tickets/${ticketKey}/comments`, { body: comment }),
     onSuccess: (d) => (qc.setQueryData(["ticket", ticketKey], d), setComment(""), refresh()),
@@ -1198,7 +1371,7 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
           <>
             <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} className={cx(inputClass, "text-[15px] font-semibold")} aria-label="Title" />
             <div className="mt-2 rounded-lg border border-line px-3 py-2 text-[14px]">
-              <RichEditor ref={editor} initial={t.description} autoFocus />
+              <RichEditor ref={editor} initial={t.description} autoFocus onUploadFiles={uploadInline} placeholder="Describe the issue… paste or drop screenshots here." />
             </div>
             <div className="mt-2 flex gap-2">
               <Button size="sm" variant="primary" onClick={() => patch.mutate({ title, description: editor.current?.getMarkdown() ?? t.description }, { onSuccess: () => setEditing(false) })}>
@@ -1240,7 +1413,7 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
               }
               value={t.severity}
               onChange={(severity) => patch.mutate({ severity })}
-              options={severityOptions}
+              options={severityOptions(severities)}
             />
           </Row>
           <Row label="Customer">
@@ -1282,8 +1455,7 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
               label="Owner"
               trigger={
                 <span className="flex h-7 items-center rounded-md px-1 hover:bg-hover">
-                  <MemberChip member={t.owner_id ? byId.get(t.owner_id) : null} />
-                  {!t.owner_id && <span className="ml-1 text-[13px] text-ink-3">No owner</span>}
+                  {t.owner_id ? <MemberChip member={byId.get(t.owner_id)} /> : <span className="text-[13px] text-ink-3">No owner</span>}
                 </span>
               }
               value={t.owner_id ?? "none"}
@@ -1336,6 +1508,31 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
         </div>
         {patch.error && <p className="mt-3 text-[13px] text-danger">{(patch.error as Error).message}</p>}
 
+        <div className="mt-6 mb-1 flex items-center gap-2">
+          <h3 className="text-[13px] font-semibold">
+            Files {t.files.length > 0 && <span className="font-normal text-ink-3">({t.files.length})</span>}
+          </h3>
+          <button type="button" onClick={() => attachInput.current?.click()} disabled={attach.isPending} className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline disabled:opacity-50">
+            <Paperclip size={12} /> {attach.isPending ? "Uploading…" : "Attach"}
+          </button>
+          <input ref={attachInput} type="file" multiple hidden onChange={(e) => (attach.mutate(Array.from(e.target.files ?? [])), (e.target.value = ""))} />
+        </div>
+        <div
+          onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            attach.mutate(Array.from(e.dataTransfer.files));
+          }}
+        >
+          {t.files.length ? (
+            <FileStrip files={t.files} onRemove={(f) => removeFile.mutate(f)} canRemove={(f) => !!me && (me.role === "admin" || f.uploaded_by === me.id)} />
+          ) : (
+            <p className="rounded-lg border border-dashed border-line-strong px-3 py-2.5 text-[12px] text-ink-3">Drop screenshots or files here, or paste them into the description or a comment.</p>
+          )}
+          {(attach.error || removeFile.error) && <p className="mt-1 text-[12px] text-danger">{((attach.error || removeFile.error) as Error).message}</p>}
+        </div>
+
         <h3 className="mt-6 mb-2 text-[13px] font-semibold">Activity</h3>
         <ul className="space-y-2.5">
           {t.entries.map((e) => (
@@ -1350,14 +1547,30 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
           }}
         >
           <textarea
+            ref={commentBox}
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && comment.trim() && post.mutate()}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.length) {
+                e.preventDefault();
+                void addToComment(files);
+              }
+            }}
+            onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void addToComment(Array.from(e.dataTransfer.files));
+            }}
             rows={3}
-            placeholder="Add a comment…"
+            placeholder="Add a comment… paste or drop screenshots to include them"
             aria-label="Comment"
             className={textareaClass}
           />
+          {(commentUploading || commentError) && <p className={cx("mt-1 text-[12px]", commentError ? "text-danger" : "text-ink-3")}>{commentError ?? "Uploading…"}</p>}
           <div className="mt-1.5 flex items-center justify-end gap-2">
             {post.error && <span className="text-[12px] text-danger">{(post.error as Error).message}</span>}
             <Button size="sm" variant="primary" disabled={!comment.trim() || post.isPending}>
@@ -1385,14 +1598,18 @@ function TicketPanel({ ticketKey, members, onClose, onConfirm }: { ticketKey: st
   );
 }
 
-function eventText(d: Record<string, unknown>, name: (id: unknown) => string, custName: (id: unknown) => string): ReactNode {
+function eventText(d: Record<string, unknown>, name: (id: unknown) => string, custName: (id: unknown) => string, sevName: (key: string) => string): ReactNode {
   switch (d.type) {
     case "created":
       return d.customer_created ? "created this ticket and added a new customer" : "created this ticket";
     case "status":
       return d.to === "closed" ? "closed this ticket" : d.to === "cancelled" ? "cancelled this ticket" : "reopened this ticket";
     case "severity":
-      return `changed severity from ${SEVERITY_LABEL[d.from as TicketSeverity] ?? d.from} to ${SEVERITY_LABEL[d.to as TicketSeverity] ?? d.to}`;
+      return `changed severity from ${sevName(String(d.from))} to ${sevName(String(d.to))}`;
+    case "files": {
+      const names = (d.names as string[]) ?? [];
+      return `attached ${names.length === 1 ? names[0] : `${names.length} files`}`;
+    }
     case "owner":
       return d.to ? `set the owner to ${name(d.to)}` : "removed the owner";
     case "handler":
@@ -1419,6 +1636,7 @@ function eventText(d: Record<string, unknown>, name: (id: unknown) => string, cu
 
 function EntryItem({ e, byId, custName }: { e: TicketEntry; byId: Map<string, Member>; custName: (id: unknown) => string }) {
   const author = e.author_id ? byId.get(e.author_id) : undefined;
+  const severities = useSeverities();
   const name = (id: unknown) => (typeof id === "string" ? (byId.get(id)?.name ?? "someone") : "nobody");
   if (e.kind === "comment")
     return (
@@ -1439,7 +1657,7 @@ function EntryItem({ e, byId, custName }: { e: TicketEntry; byId: Map<string, Me
         <Avatar member={author} size={16} />
       </span>
       <span className="min-w-0">
-        <span className="font-medium text-ink-2">{author?.name ?? "System"}</span> {eventText(d, name, custName)}{" "}
+        <span className="font-medium text-ink-2">{author?.name ?? "System"}</span> {eventText(d, name, custName, (k) => findSeverity(severities, k).name)}{" "}
         <span title={fmtDateTime(e.created_at)}>· {timeAgo(e.created_at)}</span>
         {d.type === "status" && typeof d.resolution === "string" && d.resolution && <span className="mt-0.5 block text-ink-2">“{d.resolution}”</span>}
       </span>
