@@ -211,11 +211,14 @@ customerRoutes.delete("/api/customers/:id", async (c) => {
   if (me.role !== "admin" && cust.created_by !== me.id) throw forbidden("Only admins or whoever added this customer can delete it");
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM idea_requests WHERE customer_id = ?").bind(cust.id),
+    // Their tickets stay, without a customer.
+    c.env.DB.prepare("UPDATE tickets SET customer_id = NULL WHERE customer_id = ?").bind(cust.id),
     c.env.DB.prepare("DELETE FROM customers WHERE id = ?").bind(cust.id),
   ]);
   await logActivity(c.env, ws.id, c.get("actor"), "customer", cust.id, "deleted", { name: cust.name, requests: cust.requests.length });
   await notify(c.env, ws.id, { type: "customers" });
   await notify(c.env, ws.id, { type: "ideas" });
+  await notify(c.env, ws.id, { type: "tickets" });
   return c.json({ ok: true });
 });
 

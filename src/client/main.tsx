@@ -16,6 +16,7 @@ import { UpdatesPage } from "./pages/Updates";
 import { ReportsPage } from "./pages/Reports";
 import { IdeasPage } from "./pages/Ideas";
 import { CustomersPage } from "./pages/Customers";
+import { TicketsPage } from "./pages/Tickets";
 import { PoliciesPage } from "./pages/Policies";
 import { ToolsPage } from "./pages/Tools";
 
@@ -41,6 +42,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="reports" element={<ReportsPage />} />
             <Route path="ideas" element={<IdeasPage />} />
             <Route path="customers" element={<CustomersPage />} />
+            <Route path="tickets" element={<TicketsPage />} />
             <Route path="policies" element={<PoliciesPage />} />
             <Route path="tools" element={<ToolsPage />} />
             <Route path="policies/:policyId" element={<PoliciesPage />} />

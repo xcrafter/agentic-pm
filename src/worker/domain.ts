@@ -53,6 +53,8 @@ export interface WorkspaceRow {
   pm_triage: number;
   link_previews: "off" | "title" | "full";
   default_sidebar_profile_id?: string | null;
+  tickets_enabled: number;
+  next_ticket_number: number;
 }
 
 export const TASK_STATUSES = ["backlog", "todo", "in_progress", "waiting_on_human", "done", "canceled"] as const;
@@ -146,6 +148,8 @@ export async function ensureWorkspace(env: AppEnv): Promise<WorkspaceRow> {
     pm_agent_id: null,
     link_previews: "off",
     pm_triage: 0, // opt-in: the PM stays idle unless an agent is assigned or @mentioned
+    tickets_enabled: 0,
+    next_ticket_number: 1,
   };
   await env.DB.prepare("INSERT INTO workspaces (id, name, key_prefix, next_task_number, created_at, pm_triage) VALUES (?,?,?,?,?,0)")
     .bind(row.id, row.name, row.key_prefix, 1, row.created_at)

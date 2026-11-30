@@ -182,6 +182,8 @@ export interface WorkspaceInfo {
   pm_agent_id: string | null;
   pm_triage: boolean;
   link_previews: "off" | "title" | "full";
+  /** Customer tickets are turned on for this workspace. */
+  tickets_enabled: boolean;
 }
 export interface Me {
   member: Member | null;
@@ -190,7 +192,7 @@ export interface Me {
   auth: { google: boolean; setup: boolean };
 }
 export type SidebarItemKey =
-  | "inbox" | "feed" | "my" | "ideas" | "customers" | "policies" | "all"
+  | "inbox" | "feed" | "my" | "ideas" | "customers" | "tickets" | "policies" | "all"
   | "workspace" | "team" | "reports" | "projects" | "tools" | "settings"
   | "favorite_views" | "project_list";
 export interface SidebarItem {
@@ -436,4 +438,45 @@ export interface EmailLog {
   from: string | null;
   binding: boolean;
   items: { id: string; to_email: string; kind: string; subject: string; status: "sent" | "failed" | "skipped"; error: string | null; created_at: string }[];
+}
+
+// ---------- Tickets ----------
+export type TicketSeverity = "low" | "medium" | "high" | "critical";
+export type TicketStatus = "open" | "closed" | "cancelled";
+export const TICKET_SEVERITIES: TicketSeverity[] = ["critical", "high", "medium", "low"];
+export const TICKET_STATUSES: TicketStatus[] = ["open", "closed", "cancelled"];
+export const SEVERITY_LABEL: Record<TicketSeverity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+export const TICKET_STATUS_LABEL: Record<TicketStatus, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
+export interface Ticket {
+  id: string;
+  key: string;
+  number: number;
+  title: string;
+  severity: TicketSeverity;
+  status: TicketStatus;
+  escalated: boolean;
+  customer: { id: string; name: string } | null;
+  owner_id: string | null;
+  handled_by: string | null;
+  resolution: string;
+  closed_at: string | null;
+  closed_by: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  labels: LabelRef[];
+  comment_count: number;
+}
+export interface TicketEntry {
+  id: string;
+  ticket_id: string;
+  author_id: string | null;
+  kind: "comment" | "event";
+  body: string;
+  data: Record<string, unknown> | null;
+  created_at: string;
+}
+export interface TicketDetail extends Ticket {
+  description: string;
+  entries: TicketEntry[];
 }

@@ -111,7 +111,8 @@ export function BoardPage({ mine }: { mine?: boolean }) {
   const me = useMe().data!;
   const shell = useShell();
   const projects = useProjects();
-  const views = useSavedViews();
+  const allViews = useSavedViews();
+  const views = { data: allViews.data?.filter((v) => (v.scope ?? "tasks") === "tasks") };
   const [creatingIn, setCreatingIn] = useState<string | null>(null);
   const [editingProject, setEditingProject] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
@@ -651,7 +652,7 @@ function Toolbar(p: {
   );
 }
 
-function ViewRow({
+export function ViewRow({
   name,
   active,
   onPick,
@@ -701,7 +702,7 @@ function ViewRow({
   );
 }
 
-function Segmented<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: [T, string][] }) {
+export function Segmented<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: [T, string][] }) {
   return (
     <div className="flex rounded-lg border border-line-strong bg-subtle p-0.5">
       {options.map(([v, label]) => (

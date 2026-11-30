@@ -75,6 +75,10 @@ export function useRealtime(enabled: boolean) {
           if (msg.type === "statuses") qc.invalidateQueries({ queryKey: ["statuses"] });
           if (msg.type === "labels") qc.invalidateQueries({ queryKey: ["labels"] });
           if (msg.type === "views") qc.invalidateQueries({ queryKey: ["views"] });
+          if (msg.type === "tickets" || msg.type === "labels") {
+            qc.invalidateQueries({ queryKey: ["tickets"] });
+            qc.invalidateQueries({ queryKey: ["ticket"] });
+          }
           if (msg.type === "sidebar") {
             qc.invalidateQueries({ queryKey: ["sidebar"] });
             qc.invalidateQueries({ queryKey: ["sidebar-profiles"] });

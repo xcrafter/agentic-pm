@@ -1321,6 +1321,86 @@ try {
   await assert.rejects(alice("GET", `/api/tasks/${pj_gone.key}`), /404/);
   pass("creator deletes a project and its tasks stay; only admins delete the tasks along with it");
 
+  step("Tickets: off by default, admins turn them on; severity, customer, owner, labels (escalation is a label), confirmed close/cancel");
+  await assert.rejects(alice("GET", "/api/tickets"), /404/);
+  await assert.rejects(bob2("PATCH", "/api/workspace", { tickets_enabled: true }), /403/);
+  assert.equal((await alice("PATCH", "/api/workspace", { tickets_enabled: true })).tickets_enabled, true);
+  assert.equal((await alice("GET", "/api/me")).workspace.tickets_enabled, true);
+  const tk_label = await alice("POST", "/api/labels", { name: `Billing ${runId}` });
+  // New customer typed in the form, an owner, a label, and escalated from the start.
+  const tk1 = await alice("POST", "/api/tickets", {
+    title: `Checkout fails on Safari ${runId}`,
+    description: "Steps: add to cart, pay.",
+    severity: "critical",
+    customer_name: `Ticket Co ${runId}`,
+    customer_email: "ops@ticketco.example",
+    owner_id: bobMember.id,
+    labels: [tk_label.id],
+    escalated: true,
+  });
+  assert.match(tk1.key, /^TKT-\d+$/);
+  assert.equal(tk1.status, "open");
+  assert.equal(tk1.severity, "critical");
+  assert.equal(tk1.owner_id, bobMember.id);
+  assert.equal(tk1.escalated, true);
+  assert.deepEqual(tk1.labels.map((l) => l.name).sort(), ["Escalated", `Billing ${runId}`].sort());
+  const tk_cust = (await alice("GET", "/api/customers")).find((c) => c.name === `Ticket Co ${runId}`);
+  assert.ok(tk_cust, "customer created from the ticket form");
+  assert.equal(tk_cust.email, "ops@ticketco.example");
+  assert.equal(tk1.customer.id, tk_cust.id);
+  // Existing customer picked by id; escalation shares the one "Escalated" label.
+  const tk2 = await bob2("POST", "/api/tickets", { title: `Refund missing ${runId}`, severity: "low", customer_id: tk_cust.id, escalated: true });
+  assert.equal(tk2.number, tk1.number + 1);
+  assert.equal(tk2.labels.length, 1);
+  assert.equal(tk2.labels[0].id, tk1.labels.find((l) => l.name === "Escalated").id);
+  assert.equal((await alice("GET", `/api/tickets?customer=${tk_cust.id}`)).length, 2);
+  // Removing the escalation removes the label.
+  const tk2b = await bob2("PATCH", `/api/tickets/${tk2.key}`, { escalated: false, severity: "high" });
+  assert.equal(tk2b.escalated, false);
+  assert.equal(tk2b.labels.length, 0);
+  assert.equal(tk2b.severity, "high");
+  // Closing needs confirmation; it records when, who closed it, who handled it and why.
+  await assert.rejects(alice("PATCH", `/api/tickets/${tk1.key}`, { status: "closed" }), /409/);
+  const tk1c = await alice("PATCH", `/api/tickets/${tk1.key}`, { status: "closed", confirm: true, resolution: "Patched the Safari payment form", handled_by: bobMember.id });
+  assert.equal(tk1c.status, "closed");
+  assert.ok(tk1c.closed_at);
+  assert.equal(tk1c.handled_by, bobMember.id);
+  assert.equal(tk1c.resolution, "Patched the Safari payment form");
+  const tk1o = await alice("PATCH", `/api/tickets/${tk1.key}`, { status: "open" });
+  assert.equal(tk1o.closed_at, null);
+  assert.equal(tk1o.resolution, "");
+  await assert.rejects(bob2("PATCH", `/api/tickets/${tk2.key}`, { status: "cancelled" }), /409/);
+  const tk2c = await bob2("PATCH", `/api/tickets/${tk2.key}`, { status: "cancelled", confirm: true });
+  assert.equal(tk2c.status, "cancelled");
+  assert.ok(tk2c.closed_at);
+  // Comments and the event thread.
+  const tk1d = await bob2("POST", `/api/tickets/${tk1.key}/comments`, { body: "Customer confirmed it works." });
+  assert.equal(tk1d.entries.filter((e) => e.kind === "comment").length, 1);
+  assert.ok(tk1d.entries.some((e) => e.data?.type === "status" && e.data.to === "closed"));
+  assert.ok(tk1d.entries.some((e) => e.data?.type === "created" && e.data.customer_created));
+  assert.ok((await alice("GET", `/api/tickets/${tk2.key}`)).entries.some((e) => e.data?.type === "labels" && e.data.removed.includes("Escalated")));
+  // Ticket views are their own scope.
+  const tk_view = await alice("POST", "/api/views", { name: `Critical tickets ${runId}`, scope: "tickets", config: { severities: ["critical"] } });
+  assert.equal(tk_view.scope, "tickets");
+  assert.equal((await alice("GET", "/api/views")).find((v) => v.id === tk_view.id).scope, "tickets");
+  await assert.rejects(alice("POST", "/api/views", { name: "Bad", scope: "nope" }), /400/);
+  // Deleting a label takes it off tickets; deleting the customer keeps their tickets.
+  await alice("DELETE", `/api/labels/${tk_label.id}`);
+  assert.ok(!(await alice("GET", `/api/tickets/${tk1.key}`)).labels.some((l) => l.id === tk_label.id));
+  await alice("DELETE", `/api/customers/${tk_cust.id}`);
+  assert.equal((await alice("GET", `/api/tickets/${tk1.key}`)).customer, null);
+  // Only admins or the creator delete a ticket.
+  await assert.rejects(bob2("DELETE", `/api/tickets/${tk1.key}`), /403/);
+  await bob2("DELETE", `/api/tickets/${tk2.key}`);
+  await assert.rejects(alice("GET", `/api/tickets/${tk2.key}`), /404/);
+  // Turning tickets off hides them; turning back on brings them back.
+  await alice("PATCH", "/api/workspace", { tickets_enabled: false });
+  await assert.rejects(alice("GET", `/api/tickets/${tk1.key}`), /404/);
+  await alice("PATCH", "/api/workspace", { tickets_enabled: true });
+  assert.equal((await alice("GET", `/api/tickets/${tk1.key}`)).title, `Checkout fails on Safari ${runId}`);
+  await alice("DELETE", `/api/views/${tk_view.id}`);
+  pass(`${tk1.key} with a new customer, owner and labels; escalation is the Escalated label; close/cancel need confirm and record when + who handled; views scoped; per-workspace switch`);
+
   step("Unreachable agent → run fails and lands in Needs you");
   await alice("PATCH", `/api/members/${agent.id}`, { webhook_url: `http://localhost:${HOOK_PORT}/missing` });
   const t3 = await alice("POST", "/api/tasks", { title: "Will fail", assignee_id: agent.id });

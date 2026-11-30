@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building, Lightbulb, MessageSquareQuote, Pencil, Pin, PinOff, Plus, Search, Trash2, UserPlus, Users, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { type Customer, type CustomerRequest, type Idea, type IdeaRequest, type RequestListItem, type RequestStatus, api } from "../api";
+import { SeverityTag } from "./Tickets";
+import { type Customer, type CustomerRequest, type Idea, type IdeaRequest, type RequestListItem, type RequestStatus, type Ticket, api } from "../api";
 import {
   Button,
   DeleteButton,
@@ -718,6 +719,7 @@ function CustomerPanel({ id, onClose }: { id: string; onClose: () => void }) {
     },
   });
   const c = q.data;
+  const ticketsOn = !!useMe().data?.workspace?.tickets_enabled;
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-canvas md:static md:z-auto md:w-[420px] md:shrink-0 md:border-l md:border-line">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -752,6 +754,8 @@ function CustomerPanel({ id, onClose }: { id: string; onClose: () => void }) {
               <MessageSquareQuote size={13} /> Log a request
             </Button>
           </div>
+
+          {ticketsOn && <CustomerTickets customerId={c.id} />}
 
           <h3 className="mt-6 mb-2 text-[13px] font-semibold">
             What they've asked for <span className="font-normal text-ink-3">({c.requests.filter((r) => r.status === "open").length} open of {c.requests.length})</span>
@@ -834,5 +838,36 @@ function LogRequestModalForCustomer({ open, onClose, customer }: { open: boolean
         </ModalFooter>
       </form>
     </Modal>
+  );
+}
+
+/** A customer's tickets (open first), with a shortcut to log a new one for them. */
+function CustomerTickets({ customerId }: { customerId: string }) {
+  const tickets = useQuery({ queryKey: ["tickets", "customer", customerId], queryFn: () => api.get<Ticket[]>(`/api/tickets?customer=${customerId}`) });
+  const list = [...(tickets.data ?? [])].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.created_at.localeCompare(a.created_at));
+  const open = list.filter((t) => t.status === "open").length;
+  return (
+    <>
+      <div className="mt-6 mb-2 flex items-center gap-2">
+        <h3 className="text-[13px] font-semibold">
+          Tickets <span className="font-normal text-ink-3">({open} open of {list.length})</span>
+        </h3>
+        <Link to={`/tickets?new=1&customer=${customerId}`} className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline">
+          <Plus size={12} /> New ticket
+        </Link>
+      </div>
+      {!list.length && <p className="text-[12px] text-ink-3">{tickets.isLoading ? "Loading…" : "No tickets."}</p>}
+      <ul className="space-y-1">
+        {list.slice(0, 20).map((t) => (
+          <li key={t.id}>
+            <Link to={`/tickets?ticket=${t.key}`} className="flex items-center gap-2 rounded-md px-1.5 py-1 text-[13px] hover:bg-hover">
+              <span className="text-[12px] text-ink-3 tabular-nums">{t.key}</span>
+              <span className={cx("min-w-0 flex-1 truncate", t.status !== "open" && "text-ink-3 line-through")}>{t.title}</span>
+              <SeverityTag severity={t.severity} />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

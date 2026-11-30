@@ -40,6 +40,7 @@ import { serveLogo, workspaceInfo, workspaceRoutes } from "./workspace";
 import { feedRoutes } from "./feed";
 import { ideaRoutes } from "./ideas";
 import { customerRoutes } from "./customers";
+import { ticketRoutes } from "./tickets";
 import { shareRoutes } from "./shares";
 import { policyRoutes } from "./policies";
 import { toolRoutes } from "./tools";
@@ -154,6 +155,7 @@ api.route("/", workspaceRoutes);
 api.route("/", feedRoutes);
 api.route("/", ideaRoutes);
 api.route("/", customerRoutes);
+api.route("/", ticketRoutes);
 api.route("/", shareRoutes);
 api.route("/", policyRoutes);
 api.route("/", toolRoutes);
@@ -794,16 +796,18 @@ api.delete("/api/views/:id/favorite", async (c) => {
 });
 
 api.post("/api/views", async (c) => {
-  const body = await c.req.json<{ name?: string; config?: unknown }>();
+  const body = await c.req.json<{ name?: string; config?: unknown; scope?: string }>();
   const name = body.name?.trim();
   if (!name || name.length > 60) throw badRequest("Give the view a name (up to 60 characters)");
+  const scope = body.scope ?? "tasks";
+  if (scope !== "tasks" && scope !== "tickets") throw badRequest("scope must be tasks or tickets");
   const ws = c.get("ws");
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM views WHERE workspace_id = ?").bind(ws.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= 100) throw badRequest("This workspace already has 100 views");
   const now = nowIso();
   const id = newId();
-  await c.env.DB.prepare("INSERT INTO views (id, workspace_id, name, config, created_by, position, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)")
-    .bind(id, ws.id, name, viewConfig(body.config), c.get("me").id, Date.now(), now, now)
+  await c.env.DB.prepare("INSERT INTO views (id, workspace_id, name, config, created_by, position, created_at, updated_at, scope) VALUES (?,?,?,?,?,?,?,?,?)")
+    .bind(id, ws.id, name, viewConfig(body.config), c.get("me").id, Date.now(), now, now, scope)
     .run();
   await c.env.DB.prepare("INSERT OR IGNORE INTO view_favorites (member_id, view_id, created_at) VALUES (?,?,?)").bind(c.get("me").id, id, now).run();
   await notify(c.env, ws.id, { type: "views" });

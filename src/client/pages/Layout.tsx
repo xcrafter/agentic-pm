@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   PanelLeft,
   Mail,
+  LifeBuoy,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
@@ -198,6 +199,8 @@ function Sidebar({ shell }: { shell: ShellContext }) {
   const [customizing, setCustomizing] = useState(false);
   const [emailPrefs, setEmailPrefs] = useState(false);
   const show = useShowItem();
+  // Ticket views only while tickets are turned on.
+  const favoriteViews = (views.data ?? []).filter((v) => v.favorite && (v.scope !== "tickets" || !!me.workspace?.tickets_enabled));
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-line bg-panel">
@@ -254,6 +257,11 @@ function Sidebar({ shell }: { shell: ShellContext }) {
               Customers
             </NavItem>
           )}
+          {me.workspace?.tickets_enabled && show("tickets") && (
+            <NavItem to="/tickets" icon={<LifeBuoy size={15} />}>
+              Tickets
+            </NavItem>
+          )}
           {show("policies") && (
             <NavItem to="/policies" icon={<BookOpen size={15} />}>
               Policies
@@ -300,16 +308,17 @@ function Sidebar({ shell }: { shell: ShellContext }) {
           )}
         </nav>
 
-        {show("favorite_views") && !!views.data?.some((v) => v.favorite) && (
+        {show("favorite_views") && !!favoriteViews.length && (
           <>
             <div className="mt-5 mb-1 px-2 text-[12px] font-medium text-ink-3">Favorite views</div>
             <nav className="flex flex-col gap-0.5">
-              {views.data.filter((v) => v.favorite).map((v) => {
-                const active = location.pathname === "/" && new URLSearchParams(location.search).get("view") === v.id;
+              {favoriteViews.map((v) => {
+                const path = v.scope === "tickets" ? "/tickets" : "/";
+                const active = location.pathname === path && new URLSearchParams(location.search).get("view") === v.id;
                 return (
                   <Link
                     key={v.id}
-                    to={`/?view=${v.id}`}
+                    to={`${path}?view=${v.id}`}
                     aria-current={active ? "page" : undefined}
                     className={cx(
                       "flex h-8 items-center gap-2 rounded-md px-2 text-[13px] font-medium",
@@ -565,6 +574,7 @@ function CommandPalette({ onClose, onCreate }: { onClose: () => void; onCreate: 
   const nav = useNavigate();
   const members = useMembers();
   const projects = useProjects();
+  const ticketsOn = !!useMe().data?.workspace?.tickets_enabled;
   const tasks = useQuery({
     queryKey: ["tasks", "search", q],
     queryFn: () => api.get<Task[]>(`/api/tasks?${new URLSearchParams(q ? { q } : {})}`),
@@ -583,6 +593,7 @@ function CommandPalette({ onClose, onCreate }: { onClose: () => void; onCreate: 
       { id: "feed", label: "Feed", icon: <Megaphone size={15} />, run: go("/feed") },
       { id: "ideas", label: "Ideas", icon: <Lightbulb size={15} />, run: go("/ideas") },
       { id: "customers", label: "Customers", icon: <Building size={15} />, run: go("/customers") },
+      ...(ticketsOn ? [{ id: "tickets", label: "Tickets", icon: <LifeBuoy size={15} />, run: go("/tickets") }] : []),
       { id: "reports", label: "Reports", icon: <BarChart3 size={15} />, run: go("/reports") },
       { id: "team", label: "Members & agents", icon: <Users size={15} />, run: go("/team") },
       { id: "projects", label: "Projects", icon: <FolderKanban size={15} />, run: go("/projects") },
@@ -599,7 +610,7 @@ function CommandPalette({ onClose, onCreate }: { onClose: () => void; onCreate: 
       .slice(0, 8)
       .map((t) => ({ id: t.id, label: t.title, hint: t.key, icon: <StatusIcon status={t.status_key ?? t.status} />, run: go(`/t/${t.key}`) }));
     return [...tsk, ...ppl, ...prj, ...pages];
-  }, [q, members.data, projects.data, tasks.data]);
+  }, [q, members.data, projects.data, tasks.data, ticketsOn]);
   useEffect(() => setSel(0), [q]);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
