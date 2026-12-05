@@ -49,7 +49,7 @@ export function InvitePage() {
 
   return (
     <AuthCard
-      title={inv.reset ? "Set a new password" : `Join ${inv.workspace} on Agentic PM`}
+      title={inv.reset ? "Set a new password" : `Join ${inv.workspace} on Handoff`}
       subtitle={inv.reset ? `For ${inv.email}. Other devices will be signed out.` : `You're joining as ${inv.email}.`}
     >
       <form onSubmit={submit}>

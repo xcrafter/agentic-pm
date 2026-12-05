@@ -57,7 +57,7 @@ export function composeEmail(
 ) {
   const quote = o.quote ? o.quote.trim().slice(0, 600) : "";
   const footer =
-    o.footer ?? `You get this because you're in ${ws.name} on Agentic PM. Choose which emails you get from your menu → Email notifications.`;
+    o.footer ?? `You get this because you're in ${ws.name} on Handoff. Choose which emails you get from your menu → Email notifications.`;
   const text = [...o.lines, ...(quote ? ["", quote.replace(/^/gm, "> ")] : []), "", `${o.linkLabel}: ${o.link}`, "", "—", footer].join("\n");
   const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;line-height:1.5;color:#1f2328;max-width:560px">
 ${o.lines.map((l) => `<p style="margin:0 0 12px">${esc(l)}</p>`).join("\n")}
@@ -123,7 +123,7 @@ export async function deliverEmail(env: AppEnv, job: EmailJob, attempt = 1): Pro
   const ws = await env.DB.prepare("SELECT name FROM workspaces WHERE id = ?").bind(job.workspaceId).first<{ name: string }>();
   try {
     await env.EMAIL.send({
-      from: { email: emailFrom(env), name: ws?.name ? `${ws.name} (Agentic PM)` : "Agentic PM" },
+      from: { email: emailFrom(env), name: ws?.name ? `${ws.name} (Handoff)` : "Handoff" },
       to: job.to,
       subject: job.subject,
       text: job.text,
@@ -186,9 +186,9 @@ emailRoutes.post("/api/email-test", async (c) => {
   if (!me.email) throw badRequest("Your account has no email address");
   const ws = c.get("ws");
   const { text, html } = composeEmail(c.env, ws, {
-    lines: [`This is a test email from ${ws.name} on Agentic PM.`, "If you're reading it, email notifications work."],
+    lines: [`This is a test email from ${ws.name} on Handoff.`, "If you're reading it, email notifications work."],
     link: c.env.PUBLIC_URL,
-    linkLabel: "Open Agentic PM",
+    linkLabel: "Open Handoff",
   });
   const r = await deliverEmail(c.env, { workspaceId: ws.id, memberId: me.id, to: me.email, kind: "test", subject: `Test email from ${ws.name}`, text, html }, MAX_ATTEMPTS);
   return c.json({ status: r.status, error: r.error ?? null, to: me.email });

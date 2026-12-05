@@ -1,6 +1,6 @@
-# Set up Agentic PM for a company
+# Set up Handoff for a company
 
-This guide puts Agentic PM online for one company, on that company's own Cloudflare account. It takes about 20 minutes. You don't need to be a developer. You'll copy a few commands into a terminal and click through the Cloudflare dashboard.
+This guide puts Handoff online for one company, on that company's own Cloudflare account. It takes about 20 minutes. You don't need to be a developer. You'll copy a few commands into a terminal and click through the Cloudflare dashboard.
 
 At the end you'll have:
 
@@ -150,6 +150,8 @@ Without this, people sign in with an email and password, which works fine. To ad
 
 <details>
 <summary><strong>For the maintainer: how releases and settings work</strong></summary>
+
+**Names:** the app is called Handoff, but its Cloudflare Worker and resources (database, storage, queue) and the GitHub repository are still named `agentic-pm`. Renaming them would make every connected company deploy to a new, empty Worker, so they stay as they are.
 
 **One repository serves every company.** Each company's Cloudflare account builds the `release` branch with its own **build variables**. During the build, `scripts/configure.mjs` writes them into `wrangler.jsonc`; the repository itself only contains placeholders. A build on Cloudflare fails with a clear message if a required variable is missing, so no company is ever deployed with the placeholders.
 

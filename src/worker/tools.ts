@@ -65,7 +65,7 @@ export function cleanTags(v: unknown): string[] {
 async function readSite(url: string) {
   const out = { title: "", description: "", icon: "" as string, text: "" };
   const res = await fetch(url, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; AgenticPM/1.0)", Accept: "text/html" },
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; Handoff/1.0)", Accept: "text/html" },
     redirect: "follow",
     signal: AbortSignal.timeout(10_000),
   });

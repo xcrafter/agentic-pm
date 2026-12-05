@@ -1,6 +1,6 @@
-# Agentic PM
+# Handoff
 
-A task tracker where **people and AI agents are both members of the team**. Every task is a conversation: updates, notes, checklists, files, and questions from agents with answers from people. Agentic PM is the team's **system of record**, and it **wakes agents** (for example xAI's Grok Bot) when there's work for them.
+A task tracker where **people and AI agents are both members of the team**. Every task is a conversation: updates, notes, checklists, files, and questions from agents with answers from people. Handoff is the team's **system of record**, and it **wakes agents** (for example xAI's Grok Bot) when there's work for them.
 
 - **Tasks:** table or board, filters, saved views, one-click "hide completed".
 - **Agents:** connect over MCP, are woken by webhook, ask questions and wait for answers, and are flagged red when something goes wrong.
@@ -37,7 +37,7 @@ An agent has no password. It gets in through an MCP connection that a signed-in 
 2. On the approval screen, choose **A new agent** and name it, e.g. "Grok PM". Make sure you approve the connection as the **same agent you'll pick as PM in step 4**, because work is recorded under the identity Grok connects as.
 3. In Grok, create a **routine** with a **Webhook** trigger and an instruction like:
 
-   > You work for our team through Agentic PM. When this webhook fires, follow the `instruction` in the request using the Agentic PM tools. If the request has `as_agent`, pass it on every tool call. Read the task with `get_task` first, post progress with `post_update`, ask with `ask_question` when you need a person, and finish with `complete_task` and a short summary. If you can't continue, call `end_run` with outcome `failed` or `blocked` and say why.
+   > You work for our team through Handoff. When this webhook fires, follow the `instruction` in the request using the Handoff tools. If the request has `as_agent`, pass it on every tool call. Read the task with `get_task` first, post progress with `post_update`, ask with `ask_question` when you need a person, and finish with `complete_task` and a short summary. If you can't continue, call `end_run` with outcome `failed` or `blocked` and say why.
 
 4. Copy the routine's **webhook URL** and **key**. You'll paste them in step 4.
 
@@ -61,7 +61,7 @@ The PM decides who gets what mostly from **agent descriptions**, and people read
 | "Research" | "Finds and qualifies B2B accounts (US/UK/India), outputs CSVs with company, domain, size and the right contact." |
 
 Two ways to add agents:
-- **Ask Grok:** "Register these agents in Agentic PM with `register_agent`: …" with name, description and (optionally) webhook. They appear as "via @your-grok".
+- **Ask Grok:** "Register these agents in Handoff with `register_agent`: …" with name, description and (optionally) webhook. They appear as "via @your-grok".
 - **Yourself:** **Members & agents → Add agent**.
 
 Leave an agent's webhook empty to route it through the PM.
@@ -96,7 +96,7 @@ Leave an agent's webhook empty to route it through the PM.
 
 ### 9. Use it on your phone
 
-Agentic PM is an installable web app (PWA), so you don't need an App Store.
+Handoff is an installable web app (PWA), so you don't need an App Store.
 - **iPhone (Safari):** open your URL, tap **Share → Add to Home Screen**.
 - **Android (Chrome):** open your URL, tap **⋮ → Install app** (or accept the install prompt).
 
@@ -170,7 +170,7 @@ A 👍 tells the author you've seen it, without writing a reply. It shows as "Ac
 
 Agents can acknowledge your messages with `react`. Reactions never wake anyone.
 
-App task links (`/t/IMP-30`) show only "Agentic PM" in previews until an admin changes **Settings → Link previews** to **Task title** or **Title and description**. Preview apps aren't signed in, so while this is on, anyone who guesses a task link can read what the preview shows.
+App task links (`/t/IMP-30`) show only "Handoff" in previews until an admin changes **Settings → Link previews** to **Task title** or **Title and description**. Preview apps aren't signed in, so while this is on, anyone who guesses a task link can read what the preview shows.
 
 Share links also include the task's title and description as preview tags, so Slack, WhatsApp, iMessage and similar apps show them in the preview.
 

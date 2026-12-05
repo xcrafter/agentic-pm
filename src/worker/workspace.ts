@@ -74,7 +74,7 @@ async function findIconUrls(origin: string): Promise<string[]> {
   let base = origin;
   try {
     const res = await fetch(origin, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; AgenticPM/1.0)", Accept: "text/html" },
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; Handoff/1.0)", Accept: "text/html" },
       redirect: "follow",
       signal: AbortSignal.timeout(8000),
     });
@@ -147,7 +147,7 @@ export async function fetchLogoFromWebsite(env: AppEnv, ws: WorkspaceRow, websit
   for (const url of urls.slice(0, 6)) {
     try {
       const res = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; AgenticPM/1.0)", Accept: "image/*" },
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; Handoff/1.0)", Accept: "image/*" },
         redirect: "follow",
         signal: AbortSignal.timeout(8000),
       });

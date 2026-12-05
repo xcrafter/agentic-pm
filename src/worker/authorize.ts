@@ -52,7 +52,7 @@ function consentHtml(details: ConsentDescription, handle: string, me: MemberRow,
   ].join("");
   return page(
     `Connect ${details.clientName}`,
-    `<h1>Connect ${name} to Agentic PM</h1>
+    `<h1>Connect ${name} to Handoff</h1>
 <p>${origin} Access will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? '<p class="warn">This sends access to an app on your computer. Continue only if you just started connecting from it.</p>' : ""}
 <form method="post">

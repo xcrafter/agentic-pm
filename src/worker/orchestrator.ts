@@ -154,11 +154,11 @@ export function buildPayload(
     instruction:
       (via
         ? `This wake-up is for the agent ${asAgent!.name} (@${asAgent!.handle}), routed to you (@${via.handle}) as the workspace PM because it has no webhook of its own. ` +
-          `Hand it to that agent, or do the work as it. Either way pass as_agent: "${asAgent!.handle}" on EVERY Agentic PM tool call for this task. `
+          `Hand it to that agent, or do the work as it. Either way pass as_agent: "${asAgent!.handle}" on EVERY Handoff tool call for this task. `
         : asAgent
-          ? `You are acting as the agent ${asAgent.name} (@${asAgent.handle}). Pass as_agent: "${asAgent.handle}" on EVERY Agentic PM tool call for this task. `
+          ? `You are acting as the agent ${asAgent.name} (@${asAgent.handle}). Pass as_agent: "${asAgent.handle}" on EVERY Handoff tool call for this task. `
           : "") +
-      `${why[event]} You are working task ${key} in Agentic PM. Use the Agentic PM MCP tools: ` +
+      `${why[event]} You are working task ${key} in Handoff. Use the Handoff MCP tools: ` +
       `call get_task("${key}") first to read the task and its thread (new activity is listed under "unread"). ` +
       `Post progress with post_update as you work. If you need a decision or information from a human, ` +
       `use ask_question and stop: you will be woken again when they answer. ` +
@@ -171,7 +171,7 @@ async function postWebhook(env: AppEnv, route: WakeRoute, payload: unknown) {
   const key = await decryptSecret(env, route.keyEncrypted);
   const res = await fetch(route.url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "User-Agent": "AgenticPM/1.0" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "User-Agent": "Handoff/1.0" },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15_000),
   });
@@ -392,7 +392,7 @@ export async function testPing(env: AppEnv, agent: MemberRow) {
     return await postWebhook(env, route, {
       event: "test",
       instruction:
-        "This is a connection test from Agentic PM. If you have the Agentic PM MCP tools, call list_my_tasks to confirm access. No other action is needed.",
+        "This is a connection test from Handoff. If you have the Handoff MCP tools, call list_my_tasks to confirm access. No other action is needed.",
     });
   } catch (err) {
     return { ok: false, status: 0, body: err instanceof Error ? err.message : String(err) };

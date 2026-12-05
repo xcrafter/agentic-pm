@@ -693,7 +693,7 @@ export function AuthField({ label, ...props }: { label: string } & React.InputHT
 }
 
 function Login({ google, setup }: { google: boolean; setup: boolean }) {
-  const brandName = useMe().data?.brand.name ?? "Agentic PM";
+  const brandName = useMe().data?.brand.name ?? "Handoff";
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

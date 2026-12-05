@@ -299,7 +299,7 @@ api.post("/api/invites", async (c) => {
   const ws = c.get("ws");
   const to = String(body.email).trim().toLowerCase();
   const mail = composeEmail(c.env, ws, {
-    lines: [`${me.name} invited you to join ${ws.name} on Agentic PM, where your team and its AI agents track work together.`, "The link works once and expires in 7 days."],
+    lines: [`${me.name} invited you to join ${ws.name} on Handoff, where your team and its AI agents track work together.`, "The link works once and expires in 7 days."],
     link: invite.url,
     linkLabel: "Accept the invite",
     footer: `You get this because ${me.name} invited ${to}. If you weren't expecting it, you can ignore it.`,
@@ -323,7 +323,7 @@ api.post("/api/members/:id/reset-link", async (c) => {
   await logActivity(c.env, c.get("ws").id, c.get("actor"), "member", target.id, "reset_link_created");
   const ws = c.get("ws");
   const mail = composeEmail(c.env, ws, {
-    lines: [`${me.name} created a link for you to set a new password for ${ws.name} on Agentic PM.`, "The link works once and expires in 24 hours. Setting a new password signs you out everywhere else."],
+    lines: [`${me.name} created a link for you to set a new password for ${ws.name} on Handoff.`, "The link works once and expires in 24 hours. Setting a new password signs you out everywhere else."],
     link: link.url,
     linkLabel: "Set a new password",
     footer: "If you didn't ask for this, tell your admin. Your current password keeps working until the link is used.",

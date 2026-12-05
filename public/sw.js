@@ -1,5 +1,5 @@
 /*
- * Agentic PM service worker: makes the app installable and quick to open.
+ * Handoff service worker: makes the app installable and quick to open.
  * - Pages: network first, falling back to the last cached app shell when offline.
  * - Built assets (/assets/*, hashed): cache first.
  * - API, auth, MCP, files and live updates are never cached.

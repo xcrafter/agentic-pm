@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Set up Agentic PM for a new company on its own Cloudflare account, in one command.
+ * Set up Handoff for a new company on its own Cloudflare account, in one command.
  *
  * Plain-language guide: docs/SETUP.md
  *
@@ -89,7 +89,7 @@ const A = `/accounts/${account.id}`;
 const step = (s) => console.log(`\n▸ ${s}`);
 const blockers = [];
 const note = (s) => console.log(`  ${s}`);
-console.log(`\nAgentic PM onboarding for "${args.name}" on Cloudflare account "${account.name}"${check ? "  (check only, nothing will change)" : ""}`);
+console.log(`\nHandoff onboarding for "${args.name}" on Cloudflare account "${account.name}"${check ? "  (check only, nothing will change)" : ""}`);
 
 // ---------- 1. resources ----------
 step("Database, sign-in store, file bucket, queue");

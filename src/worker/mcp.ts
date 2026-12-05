@@ -75,10 +75,10 @@ function buildServer(env: AppEnv, props: McpProps, me: MemberRow, orchestrate: b
   const ws = () => getWorkspace(env, props.workspaceId);
   const acting = connectedAs.id !== me.id;
   const server = new McpServer(
-    { name: "agentic-pm", version: "1.0.0" },
+    { name: "handoff", version: "1.0.0" },
     {
       instructions:
-        `Agentic PM is the team's task tracker and system of record. You are connected as ${connectedAs.name} (@${connectedAs.handle}, ${connectedAs.kind}). ` +
+        `Handoff is the team's task tracker and system of record. You are connected as ${connectedAs.name} (@${connectedAs.handle}, ${connectedAs.kind}). ` +
         `Tasks are referenced by key, e.g. IMP-42. Typical loop: get_task → work → post_update as you go → ` +
         `ask_question if you need a human (then stop; you'll be woken when they answer) → complete_task with a summary. ` +
         `If something goes wrong and you can't continue, call end_run with outcome "failed" (or "blocked") and the reason, so humans see it. ` +

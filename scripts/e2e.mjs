@@ -301,7 +301,7 @@ try {
     capabilities: {},
     clientInfo: { name: "e2e", version: "1" },
   });
-  assert.equal(init.serverInfo.name, "agentic-pm");
+  assert.equal(init.serverInfo.name, "handoff");
   const tools = await mcp("tools/list", {});
   pass(`${tools.tools.length} tools: ${tools.tools.map((t) => t.name).join(", ")}`);
   const myMembers = await tool("list_members");

@@ -464,7 +464,7 @@ function AgentDispatch({ ws, isAdmin, onSaved }: { ws: WorkspaceInfo; isAdmin: b
 }
 
 const PREVIEW_OPTIONS = [
-  { value: "off", label: "Off", hint: "Previews show “Agentic PM”. Task details stay behind sign-in." },
+  { value: "off", label: "Off", hint: "Previews show “Handoff”. Task details stay behind sign-in." },
   { value: "title", label: "Task title", hint: "Previews show the key and title, e.g. “IMP-30: Launch post”, with its status." },
   { value: "full", label: "Title and description", hint: "Also shows the first couple of lines of the description." },
 ] as const;
